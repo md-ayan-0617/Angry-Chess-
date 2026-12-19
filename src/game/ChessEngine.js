@@ -22,6 +22,7 @@ import {
   WORLD_SCALE,
   assetKeyFromChessPiece,
   computeBallisticForDisplacement,
+  computeResponsiveViewportProfile,
   squareToWorldXZ,
   worldXZToSquare,
 } from './constants';
@@ -224,7 +225,8 @@ export class ChessEngine {
     this.scene.environment = this.envRT.texture;
 
     const heroDefault = this._getHeroDefaultPose();
-    this.camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 80);
+    const profile = this._getViewportProfile();
+    this.camera = new THREE.PerspectiveCamera(profile.fov, width / height, 0.1, 80);
     this.camera.position.copy(heroDefault.pos);
     this._applyCameraViewOffset(heroDefault.viewOffsetXFrac, heroDefault.viewOffsetYFrac);
     this.camera.lookAt(heroDefault.target);
@@ -426,13 +428,30 @@ export class ChessEngine {
       if (this.disposed) return;
       const w = Math.max(this.container.clientWidth || window.innerWidth, 1);
       const h = Math.max(this.container.clientHeight || window.innerHeight, 1);
+      const profile = this._getViewportProfile();
+      this.camera.fov = profile.fov;
       this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.setSize(w, h);
-      this._applyCameraViewOffset(this.appliedOffsetXFrac, this.appliedOffsetYFrac, true);
+      this._applyControlsProfile(this.arenaActive ? 'arena' : 'hero');
       if (this.scrollProgress <= this.heroThreshold) {
         const heroDef = this._getHeroDefaultPose();
         this._applyCameraViewOffset(heroDef.viewOffsetXFrac, heroDef.viewOffsetYFrac, true);
+      } else if (this.arenaActive) {
+        const arena = this._getArenaLayoutOffsets();
+        this._applyCameraViewOffset(arena.viewOffsetXFrac, arena.viewOffsetYFrac, true);
+      } else {
+        this._applyCameraViewOffset(this.appliedOffsetXFrac, this.appliedOffsetYFrac, true);
       }
+    };
+
+    this._onOrientationChange = () => {
+      this._onResize();
+      clearTimeout(this.orientationTimer);
+      this.orientationTimer = setTimeout(() => {
+        if (!this.disposed) this._onResize();
+      }, 160);
     };
 
     this._onPointerMove = (e) => {
@@ -553,6 +572,7 @@ export class ChessEngine {
     };
 
     window.addEventListener('resize', this._onResize);
+    window.addEventListener('orientationchange', this._onOrientationChange);
     window.addEventListener('pointermove', this._onPointerMove);
     this.renderer.domElement.addEventListener('pointerdown', this._onPointerDown, { capture: true });
     this.renderer.domElement.addEventListener('wheel', this._onWheelCapture, { capture: true, passive: true });
@@ -2366,21 +2386,27 @@ export class ChessEngine {
     return bestSq;
   }
 
+  _getViewportProfile() {
+    const w = Math.max(this.container?.clientWidth || window.innerWidth, 1);
+    const h = Math.max(this.container?.clientHeight || window.innerHeight, 1);
+    return computeResponsiveViewportProfile(w, h);
+  }
+
   _getPresetPose(presetId) {
+    const profile = this._getViewportProfile();
     const arena = this._getArenaLayoutOffsets();
-    const compact = (this.container.clientWidth || window.innerWidth) <= 1024;
     const bx = arena.boardX;
     const by = arena.boardY;
 
     if (presetId === 2) {
       // Top-Down Tactical (~83 deg overhead pitch)
-      return compact
+      return profile.isCompact
         ? {
-            pos: new THREE.Vector3(bx, 8.85, 1.05),
-            target: new THREE.Vector3(bx, by + 0.15, -0.05),
+            pos: new THREE.Vector3(bx, arena.presetTopHeight, 1.15),
+            target: new THREE.Vector3(bx, by + 0.08, -0.05),
           }
         : {
-            pos: new THREE.Vector3(-0.22, 8.15, 0.98),
+            pos: new THREE.Vector3(-0.22, arena.presetTopHeight, 0.98),
             target: new THREE.Vector3(-0.22, by, -0.04),
           };
     }
@@ -2398,12 +2424,12 @@ export class ChessEngine {
       }
       const wx = bx + localPt.x * arena.boardScale;
       const wz = localPt.z * arena.boardScale;
-      const targetOffsetX = compact ? 0.0 : 0.42;
+      const targetOffsetX = profile.isCompact ? 0.0 : 0.42;
       return {
         pos: new THREE.Vector3(
-          wx + targetOffsetX * 0.65 - fwdDir.x * 2.28,
-          by + 1.28,
-          wz - fwdDir.z * 2.28
+          wx + targetOffsetX * 0.65 - fwdDir.x * arena.presetBehindPull,
+          by + arena.presetBehindHeight,
+          wz - fwdDir.z * arena.presetBehindPull
         ),
         target: new THREE.Vector3(
           wx + targetOffsetX + fwdDir.x * 2.35,
@@ -2415,26 +2441,27 @@ export class ChessEngine {
 
     if (presetId === 4) {
       // Broadcast Side View: White throws left -> right cleanly in frame
-      return compact
+      return profile.isCompact
         ? {
-            pos: new THREE.Vector3(bx + 7.45, 2.55, 0.0),
-            target: new THREE.Vector3(bx, by + 0.35, 0.0),
+            pos: new THREE.Vector3(bx + arena.presetSideDist, arena.presetSideHeight, 0.0),
+            target: new THREE.Vector3(bx, by + 0.25, 0.0),
           }
         : {
-            pos: new THREE.Vector3(bx + 7.15, 2.28, 0.05),
-            target: new THREE.Vector3(bx, by + 0.48, -1.35),
+            pos: new THREE.Vector3(bx + arena.presetSideDist, arena.presetSideHeight, 0.05),
+            target: new THREE.Vector3(bx, by + 0.44, -0.78),
           };
     }
 
     if (presetId === 5) {
       // Dynamic Action / Follow Ready Pose
-      return compact
+      const [fx, fy, fz] = arena.presetFollowPos;
+      return profile.isCompact
         ? {
-            pos: new THREE.Vector3(bx, 4.15, 7.65),
-            target: new THREE.Vector3(bx, 0.1, -0.2),
+            pos: new THREE.Vector3(bx + fx, fy, fz),
+            target: new THREE.Vector3(bx, 0.08, -0.18),
           }
         : {
-            pos: new THREE.Vector3(0.16, 3.25, 6.75),
+            pos: new THREE.Vector3(fx, fy, fz),
             target: new THREE.Vector3(-0.25, 0.22, -0.28),
           };
     }
@@ -2501,24 +2528,16 @@ export class ChessEngine {
   }
 
   _getHeroDefaultPose() {
-    const w = this.container.clientWidth || window.innerWidth;
-    const compact = w <= 1024;
-    return compact
-      ? {
-          pos: new THREE.Vector3(3.4, 5.15, 9.4),
-          target: new THREE.Vector3(0, 0.12, 0),
-          boardScale: 0.72,
-          viewOffsetXFrac: 0,
-          viewOffsetYFrac: 0.08,
-        }
-      : {
-          pos: new THREE.Vector3(5.05, 4.35, 8.35),
-          target: new THREE.Vector3(0, 0.12, 0),
-          boardScale: 0.84,
-          // Negative offset shifts optical center into the Right ~58% Hero column!
-          viewOffsetXFrac: -0.2,
-          viewOffsetYFrac: 0,
-        };
+    const { hero } = this._getViewportProfile();
+    return {
+      pos: new THREE.Vector3(hero.pos[0], hero.pos[1], hero.pos[2]),
+      target: new THREE.Vector3(hero.target[0], hero.target[1], hero.target[2]),
+      boardScale: hero.boardScale,
+      viewOffsetXFrac: hero.viewOffsetXFrac,
+      viewOffsetYFrac: hero.viewOffsetYFrac,
+      minDistance: hero.minDistance,
+      maxDistance: hero.maxDistance,
+    };
   }
 
   _applyCameraViewOffset(xFrac = 0, yFrac = 0, force = false) {
@@ -2543,16 +2562,17 @@ export class ChessEngine {
 
   _applyControlsProfile(mode) {
     if (!this.controls) return;
+    const profile = this._getViewportProfile();
     if (mode === 'hero') {
-      this.controls.minDistance = 4.2;
-      this.controls.maxDistance = 14.5;
+      this.controls.minDistance = profile.hero.minDistance;
+      this.controls.maxDistance = profile.hero.maxDistance;
       this.controls.minPolarAngle = 0.14;
       this.controls.maxPolarAngle = Math.PI * 0.47;
       this.controls.dampingFactor = 0.075;
       this.controls.autoRotateSpeed = 0.65;
     } else {
-      this.controls.minDistance = 2.6;
-      this.controls.maxDistance = 13.5;
+      this.controls.minDistance = profile.arena.minDistance;
+      this.controls.maxDistance = profile.arena.maxDistance;
       this.controls.minPolarAngle = 0.08;
       this.controls.maxPolarAngle = Math.PI * 0.485;
       this.controls.dampingFactor = 0.08;
@@ -2772,7 +2792,7 @@ export class ChessEngine {
         this.cameraState = CAMERA_STATES.AIM_READY;
         const arena = this._getArenaLayoutOffsets();
         this._applyControlsProfile('arena');
-        this._applyCameraViewOffset(0, 0);
+        this._applyCameraViewOffset(arena.viewOffsetXFrac, arena.viewOffsetYFrac);
         this.controls.target.copy(arena.lookAt);
         this.controls.enabled = true;
         this.controls.update();
@@ -2807,22 +2827,11 @@ export class ChessEngine {
   }
 
   _getArenaLayoutOffsets() {
-    const w = this.container.clientWidth || window.innerWidth;
-    if (w <= 1024) {
-      return {
-        boardX: 0,
-        boardY: 0.35,
-        boardScale: 0.84,
-        camPos: new THREE.Vector3(0.0, 5.2, 8.8),
-        lookAt: new THREE.Vector3(0.0, -0.1, -0.15),
-      };
-    }
+    const { arena } = this._getViewportProfile();
     return {
-      boardX: -1.42,
-      boardY: -0.28,
-      boardScale: 0.98,
-      camPos: new THREE.Vector3(0.32, 4.35, 7.65),
-      lookAt: new THREE.Vector3(-0.18, 0.12, -0.2),
+      ...arena,
+      camPos: new THREE.Vector3(arena.camPos[0], arena.camPos[1], arena.camPos[2]),
+      lookAt: new THREE.Vector3(arena.lookAt[0], arena.lookAt[1], arena.lookAt[2]),
     };
   }
 
@@ -2863,8 +2872,8 @@ export class ChessEngine {
         lookX: arena.lookAt.x,
         lookY: arena.lookAt.y,
         lookZ: arena.lookAt.z,
-        viewOffsetXFrac: 0,
-        viewOffsetYFrac: 0,
+        viewOffsetXFrac: arena.viewOffsetXFrac,
+        viewOffsetYFrac: arena.viewOffsetYFrac,
         keyIntensity: 2.85,
         rimIntensity: 2.45,
       },
@@ -2946,7 +2955,7 @@ export class ChessEngine {
       return;
     }
 
-    this._applyCameraViewOffset(0, 0);
+    this._applyCameraViewOffset(arena.viewOffsetXFrac, arena.viewOffsetYFrac);
     this.boardStageGroup.position.set(arena.boardX, arena.boardY, 0);
     this.boardStageGroup.rotation.set(0, 0, 0);
     this.boardStageGroup.scale.setScalar(arena.boardScale);
@@ -3225,6 +3234,7 @@ export class ChessEngine {
     this.disposed = true;
     clearTimeout(this.impactHoldTimer);
     clearTimeout(this.heroIdleTimer);
+    clearTimeout(this.orientationTimer);
     if (this.camTween) this.camTween.kill();
     this._clearChaosBodies();
     this._cancelAITurn();
@@ -3233,6 +3243,7 @@ export class ChessEngine {
 
     this.controls?.dispose();
     window.removeEventListener('resize', this._onResize);
+    window.removeEventListener('orientationchange', this._onOrientationChange);
     window.removeEventListener('pointermove', this._onPointerMove);
     this.renderer?.domElement?.removeEventListener('pointerdown', this._onPointerDown, { capture: true });
     this.renderer?.domElement?.removeEventListener('wheel', this._onWheelCapture, { capture: true });

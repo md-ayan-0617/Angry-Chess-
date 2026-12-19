@@ -14,6 +14,7 @@ import {
   SQUARE_SIZE,
   assetKeyFromChessPiece,
   computeBallisticForDisplacement,
+  computeResponsiveViewportProfile,
   squareToWorldXZ,
   worldXZToSquare,
 } from './src/game/constants.js';
@@ -308,4 +309,105 @@ console.log('5. Testing TOTAL ANGRY Sandbox Physics, Multi-Piece Knockdown & Sna
   assert.ok(hits > 0, 'TOTAL ANGRY projectile must collide cleanly with target collider');
   assert.ok(upY < Math.cos((45 * Math.PI) / 180) || tp.y < -0.5, 'Target piece must tip/topple on impact');
   console.log(`   [PASS] TOTAL ANGRY collision (${hits} events) toppled target to (${tp.x.toFixed(2)}, ${tp.y.toFixed(2)}, ${tp.z.toFixed(2)}), PGN/FEN snapshot exact.`);
+}
+
+console.log('6. Testing Responsive 3D Frustum Framing Across Phone, Tablet, Landscape & Desktop...');
+{
+  const viewports = [
+    { name: '360x740 Phone Portrait', w: 360, h: 740 },
+    { name: '430x932 Large Phone', w: 430, h: 932 },
+    { name: '768x1024 Tablet Portrait', w: 768, h: 1024 },
+    { name: '844x390 Phone Landscape', w: 844, h: 390 },
+    { name: '1280x720 Laptop Desktop', w: 1280, h: 720 },
+    { name: '1440x900 Desktop', w: 1440, h: 900 },
+  ];
+
+  const halfBoard = BOARD_WIDTH / 2;
+  const boardCornersLocal = [
+    [-halfBoard, 0, -halfBoard],
+    [halfBoard, 0, -halfBoard],
+    [-halfBoard, 0, halfBoard],
+    [halfBoard, 0, halfBoard],
+  ];
+
+  for (const vp of viewports) {
+    const p = computeResponsiveViewportProfile(vp.w, vp.h);
+
+    // Hero Showcase Frustum Check
+    const heroCam = new THREE.PerspectiveCamera(p.fov, vp.w / vp.h, 0.1, 80);
+    heroCam.position.set(...p.hero.pos);
+    heroCam.lookAt(...p.hero.target);
+    if (p.hero.viewOffsetXFrac || p.hero.viewOffsetYFrac) {
+      heroCam.setViewOffset(
+        vp.w,
+        vp.h,
+        p.hero.viewOffsetXFrac * vp.w,
+        p.hero.viewOffsetYFrac * vp.h,
+        vp.w,
+        vp.h
+      );
+    }
+    heroCam.updateMatrixWorld();
+    heroCam.updateProjectionMatrix();
+
+    for (const [cx, cy, cz] of boardCornersLocal) {
+      const pt = new THREE.Vector3(cx * p.hero.boardScale, -0.06 + cy, cz * p.hero.boardScale).project(heroCam);
+      assert.ok(
+        Math.abs(pt.x) <= 0.99 && Math.abs(pt.y) <= 0.99,
+        `Hero corner clipped on ${vp.name}: ndc=(${pt.x.toFixed(3)}, ${pt.y.toFixed(3)})`
+      );
+    }
+
+    // Arena Default + Top-Down + Broadcast Side Frustum Check
+    const arenaStates = [
+      {
+        label: 'Arena 3/4',
+        pos: p.arena.camPos,
+        look: p.arena.lookAt,
+      },
+      {
+        label: 'Top-Down',
+        pos: [p.arena.boardX, p.arena.presetTopHeight, 1.15],
+        look: [p.arena.boardX, p.arena.boardY + 0.08, -0.05],
+      },
+      {
+        label: 'Broadcast Side',
+        pos: [p.arena.boardX + p.arena.presetSideDist, p.arena.presetSideHeight, p.isCompact ? 0.0 : 0.05],
+        look: [p.arena.boardX, p.arena.boardY + (p.isCompact ? 0.25 : 0.44), p.isCompact ? 0.0 : -0.78],
+      },
+    ];
+
+    for (const st of arenaStates) {
+      const cam = new THREE.PerspectiveCamera(p.fov, vp.w / vp.h, 0.1, 80);
+      cam.position.set(...st.pos);
+      cam.lookAt(...st.look);
+      if (p.arena.viewOffsetXFrac || p.arena.viewOffsetYFrac) {
+        cam.setViewOffset(
+          vp.w,
+          vp.h,
+          p.arena.viewOffsetXFrac * vp.w,
+          p.arena.viewOffsetYFrac * vp.h,
+          vp.w,
+          vp.h
+        );
+      }
+      cam.updateMatrixWorld();
+      cam.updateProjectionMatrix();
+
+      for (const [cx, cy, cz] of boardCornersLocal) {
+        const pt = new THREE.Vector3(
+          p.arena.boardX + cx * p.arena.boardScale,
+          p.arena.boardY + cy,
+          cz * p.arena.boardScale
+        ).project(cam);
+        assert.ok(
+          Math.abs(pt.x) <= 0.99 && Math.abs(pt.y) <= 0.99,
+          `${st.label} corner clipped on ${vp.name}: ndc=(${pt.x.toFixed(3)}, ${pt.y.toFixed(3)})`
+        );
+      }
+    }
+    console.log(
+      `   [PASS] ${vp.name}: fov=${p.fov.toFixed(1)}°, boardScale=${p.arena.boardScale}, 0 corners clipped.`
+    );
+  }
 }

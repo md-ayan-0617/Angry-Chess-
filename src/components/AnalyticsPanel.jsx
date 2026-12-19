@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { Flip } from 'gsap/Flip';
 import { CAMERA_PRESETS, PIECE_GLYPHS } from '../game/constants';
@@ -15,6 +15,8 @@ export function AnalyticsPanel({
   telemetry,
   muted,
   reducedMotion,
+  compactLayout = false,
+  isLandscapeShort = false,
   onSetGameMode,
   onSetBotDifficulty,
   onToggleTotalAngry,
@@ -34,6 +36,7 @@ export function AnalyticsPanel({
   const powerDisplayRef = useRef(null);
   const powerTweenObj = useRef({ val: 0 });
   const historyListRef = useRef(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const isWhiteTurn = match.turn === 'w';
   const isAngry = Boolean(match.isTotalAngry);
@@ -120,27 +123,51 @@ export function AnalyticsPanel({
     });
   };
 
+  const sheetClass = compactLayout
+    ? `mobile-sheet ${drawerOpen ? 'sheet-open' : 'sheet-collapsed'} ${
+        isLandscapeShort ? 'landscape-sheet' : ''
+      }`
+    : '';
+
   return (
     <aside
       ref={panelRef}
-      className={`analytics-panel ${isAngry ? 'angry-mode' : ''}`}
+      className={`analytics-panel ${isAngry ? 'angry-mode' : ''} ${sheetClass}`}
       aria-label="Live Chess and Slingshot Telemetry"
     >
-      {/* Prominent TOTAL ANGRY Rage Toggle */}
+      {/* Prominent TOTAL ANGRY Rage Toggle + Mobile Drawer Bar */}
       <div className="angry-toggle-wrap panel-stagger">
-        <button
-          ref={angryBtnRef}
-          type="button"
-          className={`total-angry-btn ${isAngry ? 'active' : ''}`}
-          onClick={onToggleTotalAngry}
-          aria-pressed={isAngry}
-        >
-          <span className="angry-btn-left">
-            <span className="angry-flame-dot" aria-hidden="true" />
-            <span>TOTAL ANGRY</span>
-          </span>
-          <span className="angry-state-pill">{isAngry ? 'ON — RESTORE' : 'OFF'}</span>
-        </button>
+        <div className="angry-dock-row">
+          <button
+            ref={angryBtnRef}
+            type="button"
+            className={`total-angry-btn ${isAngry ? 'active' : ''}`}
+            onClick={onToggleTotalAngry}
+            aria-pressed={isAngry}
+          >
+            <span className="angry-btn-left">
+              <span className="angry-flame-dot" aria-hidden="true" />
+              <span>TOTAL ANGRY</span>
+            </span>
+            <span className="angry-state-pill">{isAngry ? 'ON — RESTORE' : 'OFF'}</span>
+          </button>
+
+          {compactLayout && (
+            <button
+              type="button"
+              className={`drawer-toggle-btn ${drawerOpen ? 'open' : ''}`}
+              onClick={() => setDrawerOpen((v) => !v)}
+              aria-expanded={drawerOpen}
+            >
+              <span className="drawer-turn-badge">
+                {isAngry ? 'PAUSED' : match.gameOver ? 'ENDED' : isWhiteTurn ? '♔ W' : '♚ B'}
+              </span>
+              <span className="drawer-arrow-label">
+                {drawerOpen ? 'Hide ▾' : 'Panel ▴'}
+              </span>
+            </button>
+          )}
+        </div>
 
         {isAngry && (
           <div className="total-angry-paused-banner" role="status">
@@ -151,6 +178,8 @@ export function AnalyticsPanel({
           </div>
         )}
       </div>
+
+      <div className="analytics-panel-body">
 
       {/* Turn Indicator (shows Paused/Chaos when Total Angry is active) */}
       <div className="turn-header-card panel-stagger">
@@ -447,6 +476,7 @@ export function AnalyticsPanel({
         <button type="button" className="action-btn wide" onClick={onToggleMute}>
           {muted ? 'Unmute Audio' : 'Mute Audio'}
         </button>
+      </div>
       </div>
     </aside>
   );

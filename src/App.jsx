@@ -3,7 +3,7 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { Flip } from 'gsap/Flip';
 import { ChessEngine } from './game/ChessEngine';
-import { CAMERA_STATES } from './game/constants';
+import { CAMERA_STATES, computeResponsiveViewportProfile } from './game/constants';
 import { SoundEngine } from './audio/SoundEngine';
 import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
@@ -30,9 +30,19 @@ export default function App() {
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
       : false
   );
-  const [compactLayout, setCompactLayout] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth <= 1024 : false
+  const [viewportProfile, setViewportProfile] = useState(() =>
+    typeof window !== 'undefined'
+      ? computeResponsiveViewportProfile(window.innerWidth, window.innerHeight)
+      : computeResponsiveViewportProfile(1440, 900)
   );
+  const compactLayout = viewportProfile.isCompact;
+  const layoutModeKey = !viewportProfile.isCompact
+    ? 'desktop'
+    : viewportProfile.isLandscapeShort
+      ? 'landscapeShort'
+      : viewportProfile.isPhonePortrait
+        ? 'phonePortrait'
+        : 'tabletCompact';
 
   const [assetsReady, setAssetsReady] = useState(false);
   const [loadError, setLoadError] = useState(null);
@@ -83,13 +93,33 @@ export default function App() {
   useEffect(() => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     const onMqChange = (e) => setReducedMotion(e.matches);
-    const onResize = () => setCompactLayout(window.innerWidth <= 1024);
+    let refreshTimer = null;
+
+    const syncViewport = (refreshTrigger = false) => {
+      const next = computeResponsiveViewportProfile(window.innerWidth, window.innerHeight);
+      setViewportProfile(next);
+      if (refreshTrigger) {
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => {
+          ScrollTrigger.refresh();
+          if (engineRef.current && scrollTriggerRef.current) {
+            engineRef.current.setScrollProgress(scrollTriggerRef.current.progress);
+          }
+        }, 160);
+      }
+    };
+
+    const onResize = () => syncViewport(false);
+    const onOrientationChange = () => syncViewport(true);
 
     mq.addEventListener('change', onMqChange);
     window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onOrientationChange);
     return () => {
+      clearTimeout(refreshTimer);
       mq.removeEventListener('change', onMqChange);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onOrientationChange);
     };
   }, []);
 
@@ -297,8 +327,8 @@ export default function App() {
       ).to(
         engine.choreo,
         {
-          viewOffsetXFrac: 0,
-          viewOffsetYFrac: 0,
+          viewOffsetXFrac: arena.viewOffsetXFrac,
+          viewOffsetYFrac: arena.viewOffsetYFrac,
           duration: 0.56,
           ease: 'power2.inOut',
         },
@@ -306,9 +336,10 @@ export default function App() {
       );
 
       // 60% -> 100%: Glassmorphic Chess & Force Analytics Panel slides in
+      const slideHorizontal = !compactLayout || viewportProfile.isLandscapeShort;
       tl.fromTo(
         '.analytics-panel',
-        { x: compactLayout ? 0 : 64, y: compactLayout ? 48 : 0, opacity: 0 },
+        { x: slideHorizontal ? 64 : 0, y: slideHorizontal ? 0 : 48, opacity: 0 },
         { x: 0, y: 0, opacity: 1, duration: 0.38, ease: 'power3.out' },
         0.6
       ).fromTo(
@@ -328,7 +359,7 @@ export default function App() {
     }, rootRef);
 
     return () => ctx.revert();
-  }, [compactLayout, reducedMotion]);
+  }, [compactLayout, layoutModeKey, reducedMotion, viewportProfile.isLandscapeShort]);
 
   const smoothScrollToProgress = useCallback(
     (targetProgress) => {
@@ -450,6 +481,8 @@ export default function App() {
               telemetry={telemetry}
               muted={muted}
               reducedMotion={reducedMotion}
+              compactLayout={compactLayout}
+              isLandscapeShort={viewportProfile.isLandscapeShort}
               onSetGameMode={(m) => engineRef.current?.setGameMode(m)}
               onSetBotDifficulty={(d) => engineRef.current?.setBotDifficulty(d)}
               onToggleTotalAngry={handleToggleTotalAngry}

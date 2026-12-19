@@ -136,3 +136,161 @@ export function computeBallisticForDisplacement(startPos, destXZ, pieceType) {
     squaresDist: groundDist / SQUARE_SIZE,
   };
 }
+
+/**
+ * Computes responsive vertical FOV, Hero 360 showcase pose, and Arena layout offsets
+ * so the 608mm chessboard never clips horizontally on 360px–430px phones, landscape phones,
+ * tablets, or desktop screens.
+ */
+export function computeResponsiveViewportProfile(width, height) {
+  const w = Math.max(width || 1280, 1);
+  const h = Math.max(height || 720, 1);
+  const aspect = w / h;
+
+  const isPortrait = aspect < 1.0;
+  const isLandscapeShort = h <= 560 && aspect >= 1.25;
+  const isPhonePortrait = w <= 640 && isPortrait;
+  const isTabletCompact = (w <= 1024 || isLandscapeShort) && !isPhonePortrait;
+  const isCompact = w <= 1024 || isLandscapeShort;
+
+  let fov = 38;
+  if (aspect < 1.15) {
+    const tanHalfBase = Math.tan((38 * Math.PI) / 360);
+    const scaleFactor = Math.pow(1.15 / Math.max(aspect, 0.42), 0.56);
+    const rawFov = (2 * Math.atan(tanHalfBase * scaleFactor) * 180) / Math.PI;
+    fov = Math.min(58, Math.max(38, rawFov));
+  } else if (isLandscapeShort) {
+    fov = 43;
+  }
+
+  let hero;
+  if (!isCompact) {
+    hero = {
+      pos: [5.05, 4.35, 8.35],
+      target: [0, 0.12, 0],
+      boardScale: 0.84,
+      viewOffsetXFrac: -0.2,
+      viewOffsetYFrac: 0,
+      minDistance: 4.2,
+      maxDistance: 14.5,
+    };
+  } else if (isLandscapeShort) {
+    hero = {
+      pos: [4.6, 4.2, 8.6],
+      target: [0, 0.12, 0],
+      boardScale: 0.76,
+      viewOffsetXFrac: -0.22,
+      viewOffsetYFrac: 0.04,
+      minDistance: 4.5,
+      maxDistance: 15.5,
+    };
+  } else if (isPhonePortrait) {
+    hero = {
+      pos: [3.6, 5.9, 11.4],
+      target: [0, 0.12, 0],
+      boardScale: 0.64,
+      viewOffsetXFrac: 0,
+      viewOffsetYFrac: 0.16,
+      minDistance: 6.2,
+      maxDistance: 17.5,
+    };
+  } else {
+    hero = {
+      pos: [3.6, 5.2, 9.8],
+      target: [0, 0.12, 0],
+      boardScale: 0.72,
+      viewOffsetXFrac: 0,
+      viewOffsetYFrac: 0.1,
+      minDistance: 5.0,
+      maxDistance: 16.0,
+    };
+  }
+
+  let arena;
+  if (!isCompact) {
+    arena = {
+      boardX: -1.1,
+      boardY: -0.22,
+      boardScale: 0.9,
+      camPos: [0.58, 5.05, 8.75],
+      lookAt: [0.18, 0.08, -0.15],
+      viewOffsetXFrac: 0,
+      viewOffsetYFrac: 0,
+      minDistance: 2.6,
+      maxDistance: 14.5,
+      presetSideDist: 8.65,
+      presetSideHeight: 2.75,
+      presetTopHeight: 8.65,
+      presetBehindPull: 2.28,
+      presetBehindHeight: 1.28,
+      presetFollowPos: [0.16, 3.45, 7.15],
+    };
+  } else if (isLandscapeShort) {
+    arena = {
+      boardX: -1.25,
+      boardY: -0.14,
+      boardScale: 0.84,
+      camPos: [0.15, 4.45, 7.95],
+      lookAt: [-0.15, 0.08, -0.15],
+      viewOffsetXFrac: 0,
+      viewOffsetYFrac: 0,
+      minDistance: 3.2,
+      maxDistance: 14.5,
+      presetSideDist: 7.65,
+      presetSideHeight: 2.55,
+      presetTopHeight: 8.4,
+      presetBehindPull: 2.45,
+      presetBehindHeight: 1.35,
+      presetFollowPos: [-0.45, 3.55, 7.15],
+    };
+  } else if (isPhonePortrait) {
+    arena = {
+      boardX: 0,
+      boardY: 0.15,
+      boardScale: 0.74,
+      camPos: [0.0, 6.25, 10.5],
+      lookAt: [0.0, 0.0, -0.1],
+      viewOffsetXFrac: 0,
+      viewOffsetYFrac: 0.075,
+      minDistance: 4.5,
+      maxDistance: 17.5,
+      presetSideDist: 11.2,
+      presetSideHeight: 3.8,
+      presetTopHeight: 11.2,
+      presetBehindPull: 3.15,
+      presetBehindHeight: 1.65,
+      presetFollowPos: [0.0, 5.1, 9.6],
+    };
+  } else {
+    arena = {
+      boardX: 0,
+      boardY: 0.2,
+      boardScale: 0.82,
+      camPos: [0.0, 5.2, 8.95],
+      lookAt: [0.0, 0.0, -0.15],
+      viewOffsetXFrac: 0,
+      viewOffsetYFrac: 0.055,
+      minDistance: 3.6,
+      maxDistance: 15.5,
+      presetSideDist: 10.4,
+      presetSideHeight: 3.35,
+      presetTopHeight: 9.8,
+      presetBehindPull: 2.65,
+      presetBehindHeight: 1.42,
+      presetFollowPos: [0.0, 4.35, 8.15],
+    };
+  }
+
+  return {
+    width: w,
+    height: h,
+    aspect,
+    fov,
+    isCompact,
+    isPhonePortrait,
+    isTabletCompact,
+    isLandscapeShort,
+    hero,
+    arena,
+  };
+}
