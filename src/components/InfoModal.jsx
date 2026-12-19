@@ -3,7 +3,7 @@ import gsap from 'gsap';
 
 const INFO_CONTENT = {
   about: {
-    title: 'The Walnut Court Craftsmanship',
+    title: 'Angry Chess Craftsmanship',
     sections: [
       {
         heading: 'Blender-Authored Luxury Geometry',

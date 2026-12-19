@@ -443,7 +443,7 @@ export default function App() {
       {!assetsReady && !loadError && (
         <div className="asset-loader-badge" role="status">
           <span className="loader-dot" />
-          <span>Preparing All 32 Walnut Court Chess Models…</span>
+          <span>Preparing Angry Chess 3D Models…</span>
         </div>
       )}
 

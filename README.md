@@ -1,4 +1,4 @@
-# The Walnut Court — 3D Slingshot Chess
+# Angry Chess — "AAo goti feke"
 
 A photorealistic, single-page 3D **Real Chess + Pull-to-Move Slingshot** web experience built with React, Three.js, `chess.js`, Rapier3D (`@dimforge/rapier3d-compat`), Stockfish 19 WASM, and GSAP (`ScrollTrigger` & `Flip`), powered by custom Blender `.glb` assets with embedded PBR materials.
 

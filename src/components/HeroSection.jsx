@@ -22,15 +22,15 @@ export function HeroSection({
         className="hero-content"
         style={{ pointerEvents: arenaActive ? 'none' : 'auto' }}
       >
-        <div className="hero-eyebrow hero-stagger">The Walnut Court Collection</div>
+        <div className="hero-eyebrow hero-stagger">Royal Slingshot Edition</div>
 
         <h1 className="hero-headline">
           <span className="hero-line-mask">
-            <span className="hero-line-inner">Real 3D Chess,</span>
+            <span className="hero-line-inner">Angry Chess</span>
           </span>
           <span className="hero-line-mask">
             <span className="hero-line-inner">
-              Played by <span className="accent-word">Slingshot</span> Force.
+              <span className="accent-word">AAo goti feke</span>
             </span>
           </span>
         </h1>

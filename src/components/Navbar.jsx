@@ -20,8 +20,8 @@ export function Navbar({
           ♔
         </div>
         <div className="brand-title">
-          <span>THE WALNUT COURT</span>
-          <span>Slingshot Royal Chess</span>
+          <span>ANGRY CHESS</span>
+          <span>AAo goti feke</span>
         </div>
       </button>
 
