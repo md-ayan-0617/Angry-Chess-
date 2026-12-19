@@ -1,0 +1,9 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# macOS & local files
+.DS_Store
+*.local
+.env
+.env.*

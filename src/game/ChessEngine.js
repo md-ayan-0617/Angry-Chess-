@@ -1,0 +1,2484 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { Chess } from 'chess.js';
+import gsap from 'gsap';
+import {
+  BOARD_HALF_FIELD,
+  BOARD_SURFACE_Y,
+  BOARD_WIDTH,
+  CAMERA_STATES,
+  CANCEL_PULL_NORM,
+  FILES,
+  GRAVITY_Y,
+  MAX_PULL_DISTANCE,
+  MAX_THROW_SQUARES,
+  PIECE_NAMES,
+  PIECE_PHYSICS_CONFIG,
+  PIECE_VALUES,
+  SQUARE_SIZE,
+  TRAJECTORY_DOT_COUNT,
+  WORLD_SCALE,
+  assetKeyFromChessPiece,
+  computeBallisticForDisplacement,
+  squareToWorldXZ,
+  worldXZToSquare,
+} from './constants';
+import { ChessBotEngine } from './chessAI';
+
+const PIECE_ASSET_KEYS = [
+  'light_king',
+  'light_queen',
+  'light_rook',
+  'light_bishop',
+  'light_knight',
+  'light_pawn',
+  'dark_king',
+  'dark_queen',
+  'dark_rook',
+  'dark_bishop',
+  'dark_knight',
+  'dark_pawn',
+];
+
+function createStudioEnvironmentTexture(renderer) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x0c0806);
+
+  const topStrip = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 4.5),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 2.35, 1.95), side: THREE.DoubleSide })
+  );
+  topStrip.position.set(0, 9.5, -0.5);
+  topStrip.rotation.x = Math.PI / 2;
+  envScene.add(topStrip);
+
+  const keyCard = new THREE.Mesh(
+    new THREE.PlaneGeometry(8, 8),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 2.45, 1.95), side: THREE.DoubleSide })
+  );
+  keyCard.position.set(-8.5, 6.2, 5.2);
+  keyCard.lookAt(0, 0, 0);
+  envScene.add(keyCard);
+
+  const rimCard = new THREE.Mesh(
+    new THREE.PlaneGeometry(12, 5),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.95, 1.35), side: THREE.DoubleSide })
+  );
+  rimCard.position.set(2.5, 5.0, -9.5);
+  rimCard.lookAt(0, 0, 0);
+  envScene.add(rimCard);
+
+  const fillCard = new THREE.Mesh(
+    new THREE.PlaneGeometry(8, 6),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.95, 1.02, 1.15), side: THREE.DoubleSide })
+  );
+  fillCard.position.set(9.0, 4.0, 4.5);
+  fillCard.lookAt(0, 0, 0);
+  envScene.add(fillCard);
+
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 24),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.06, 0.04, 0.03), side: THREE.DoubleSide })
+  );
+  floor.position.set(0, -6, 0);
+  floor.rotation.x = -Math.PI / 2;
+  envScene.add(floor);
+
+  const envRT = pmrem.fromScene(envScene, 0.045);
+  pmrem.dispose();
+  return envRT;
+}
+
+export class ChessEngine {
+  constructor(container, { soundEngine, callbacks, reducedMotion = false }) {
+    this.container = container;
+    this.soundEngine = soundEngine;
+    this.callbacks = callbacks || {};
+    this.reducedMotion = reducedMotion;
+
+    this.disposed = false;
+    this.ready = false;
+    this.scrollProgress = 0;
+    this.arenaActive = false;
+
+    this.chess = new Chess();
+    this.botEngine = new ChessBotEngine();
+    this.gameMode = '2p'; // '2p' | 'ai'
+    this.botDifficulty = 'medium'; // 'easy' | 'medium' | 'hard'
+    this.botThinking = false;
+    this.aiEngineLabel = 'Stockfish 19 WASM';
+    this.aiTurnToken = 0;
+    this.aiTimeline = null;
+    this.strictMode = false;
+    this.autoFlip = false;
+    this.boardFlipped = false;
+
+    this.cameraState = CAMERA_STATES.HERO_IDLE;
+    this.cameraPreset = 1; // 1..5 switchable camera presets
+    this.camTween = null;
+    this.focusSquare = 'e2';
+    this.impactHoldTimer = null;
+    this.heroIdleTimer = null;
+    this.heroUserDragging = false;
+    this.heroModeActive = true;
+    this.appliedOffsetXFrac = 0;
+    this.appliedOffsetYFrac = 0;
+    this.shakeTrauma = 0;
+    this.aiPendingTimer = null;
+
+    this.pieceMeshesBySquare = new Map();
+    this.hoveredSquare = null;
+    this.isDragging = false;
+    this.dragOriginSquare = null;
+    this.dragEvaluation = null;
+    this.pendingPromotion = null;
+    this.flightState = null;
+
+    // Rapier dynamic bodies strictly for knocked/captured piece tumbles off-board
+    this.knockbackBodies = [];
+    this.particles = [];
+
+    this.pointerNDC = new THREE.Vector2(0, 0);
+    this.parallaxTarget = new THREE.Vector2(0, 0);
+    this.parallaxCurrent = new THREE.Vector2(0, 0);
+
+    const heroDefault = this._getHeroDefaultPose();
+    this.heroDeparturePos = heroDefault.pos.clone();
+    this.heroDepartureTarget = heroDefault.target.clone();
+    const initArena = this._getArenaLayoutOffsets();
+    this.arenaDeparturePos = initArena.camPos.clone();
+    this.arenaDepartureTarget = initArena.lookAt.clone();
+    this.heroThreshold = 0.045;
+
+    this.choreo = {
+      boardX: 0,
+      boardY: -0.06,
+      boardZ: 0,
+      rotX: 0,
+      rotY: 0,
+      rotZ: 0,
+      boardScale: heroDefault.boardScale,
+      camX: heroDefault.pos.x,
+      camY: heroDefault.pos.y,
+      camZ: heroDefault.pos.z,
+      lookX: heroDefault.target.x,
+      lookY: heroDefault.target.y,
+      lookZ: heroDefault.target.z,
+      viewOffsetXFrac: heroDefault.viewOffsetXFrac,
+      viewOffsetYFrac: heroDefault.viewOffsetYFrac,
+      keyIntensity: 2.65,
+      rimIntensity: 2.25,
+    };
+
+    this.cameraGoalPos = new THREE.Vector3();
+    this.cameraGoalLook = new THREE.Vector3();
+    this.cameraCurrLook = heroDefault.target.clone();
+
+    this.raycaster = new THREE.Raycaster();
+    this.boardPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this.elapsedTime = 0;
+    this.lastFrameTime = performance.now();
+    this.physicsAccumulator = 0;
+    this.rafId = null;
+
+    this._initScene();
+  }
+
+  _initScene() {
+    const width = Math.max(this.container.clientWidth || window.innerWidth, 1);
+    const height = Math.max(this.container.clientHeight || window.innerHeight, 1);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.envRT = createStudioEnvironmentTexture(this.renderer);
+    this.scene.environment = this.envRT.texture;
+
+    const heroDefault = this._getHeroDefaultPose();
+    this.camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 80);
+    this.camera.position.copy(heroDefault.pos);
+    this._applyCameraViewOffset(heroDefault.viewOffsetXFrac, heroDefault.viewOffsetYFrac);
+    this.camera.lookAt(heroDefault.target);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.075;
+    this.controls.enablePan = false;
+    this.controls.enableZoom = true;
+    this.controls.target.copy(heroDefault.target);
+    this._applyControlsProfile('hero');
+    this.controls.enabled = true;
+    this.controls.autoRotate = !this.reducedMotion;
+    this.controls.update();
+
+    this.controls.addEventListener('start', () => {
+      if (this.camTween) {
+        this.camTween.kill();
+        this.camTween = null;
+      }
+      if (!this.arenaActive && this.scrollProgress <= this.heroThreshold) {
+        this.heroUserDragging = true;
+        this.controls.autoRotate = false;
+        clearTimeout(this.heroIdleTimer);
+        if (this.renderer?.domElement) this.renderer.domElement.style.cursor = 'grabbing';
+      }
+    });
+
+    this.controls.addEventListener('end', () => {
+      if (this.heroUserDragging) {
+        this.heroUserDragging = false;
+        if (!this.arenaActive && this.scrollProgress <= this.heroThreshold) {
+          if (this.renderer?.domElement) this.renderer.domElement.style.cursor = 'grab';
+          this._scheduleHeroAutoRotateResume(3000);
+        }
+      }
+    });
+
+    const hemi = new THREE.HemisphereLight(0xfff1d6, 0x160f0b, 0.44);
+    this.scene.add(hemi);
+
+    this.keyLight = new THREE.DirectionalLight(0xfff4e0, 2.75);
+    this.keyLight.position.set(-7.5, 9.5, 5.2);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.camera.near = 1.5;
+    this.keyLight.shadow.camera.far = 28;
+    const d = 5.4;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.bias = -0.00035;
+    this.keyLight.shadow.normalBias = 0.022;
+    this.scene.add(this.keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xdce5f4, 0.9);
+    fillLight.position.set(8.5, 4.8, 4.5);
+    this.scene.add(fillLight);
+
+    this.rimLight = new THREE.DirectionalLight(0xffdba8, 2.35);
+    this.rimLight.position.set(3.2, 6.2, -9.0);
+    this.scene.add(this.rimLight);
+
+    this.boardStageGroup = new THREE.Group();
+    this.scene.add(this.boardStageGroup);
+    this.keyLight.target = this.boardStageGroup;
+
+    // Inner rotator rotates smoothly 180 deg on Flip Board while preserving board-local raycast
+    this.boardRotatorGroup = new THREE.Group();
+    this.boardStageGroup.add(this.boardRotatorGroup);
+
+    this.boardMeshGroup = new THREE.Group();
+    this.boardMeshGroup.scale.setScalar(WORLD_SCALE);
+    this.boardRotatorGroup.add(this.boardMeshGroup);
+
+    this.piecesGroup = new THREE.Group();
+    this.boardRotatorGroup.add(this.piecesGroup);
+
+    this.knockbackGroup = new THREE.Group();
+    this.boardRotatorGroup.add(this.knockbackGroup);
+
+    this.particlesGroup = new THREE.Group();
+    this.boardRotatorGroup.add(this.particlesGroup);
+
+    this._initAimVisuals();
+    this._bindEvents();
+  }
+
+  _initAimVisuals() {
+    this.aimGroup = new THREE.Group();
+    this.boardRotatorGroup.add(this.aimGroup);
+
+    // 1. Origin square highlight ring
+    this.originTileMesh = this._createSquareHighlight(0xc9a34a, 0.45);
+    this.originTileMesh.visible = false;
+    this.aimGroup.add(this.originTileMesh);
+
+    // 2. Landing square highlight ring + translucent fill
+    const landingGroup = new THREE.Group();
+    const fillGeo = new THREE.PlaneGeometry(SQUARE_SIZE * 0.88, SQUARE_SIZE * 0.88);
+    fillGeo.rotateX(-Math.PI / 2);
+    this.landingFillMat = new THREE.MeshBasicMaterial({
+      color: 0xc9a34a,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+    });
+    const fillMesh = new THREE.Mesh(fillGeo, this.landingFillMat);
+    fillMesh.position.y = 0.01;
+    landingGroup.add(fillMesh);
+
+    this.landingBorderMat = new THREE.MeshBasicMaterial({
+      color: 0xe0c378,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+    });
+    const borderGeo = new THREE.RingGeometry(SQUARE_SIZE * 0.42, SQUARE_SIZE * 0.49, 4);
+    borderGeo.rotateZ(Math.PI / 4);
+    borderGeo.rotateX(-Math.PI / 2);
+    const borderMesh = new THREE.Mesh(borderGeo, this.landingBorderMat);
+    borderMesh.position.y = 0.014;
+    borderMesh.scale.set(1.26, 1, 1.26);
+    landingGroup.add(borderMesh);
+    landingGroup.visible = false;
+    this.landingTileGroup = landingGroup;
+    this.aimGroup.add(landingGroup);
+
+    // 3. Threatened King Crimson Pulse Ring
+    this.checkKingRing = this._createSquareHighlight(0xb8292f, 0.85);
+    this.checkKingRing.visible = false;
+    this.aimGroup.add(this.checkKingRing);
+
+    // 4. Elastic pull tether guide from origin square to pulled piece
+    const tetherGeo = new THREE.BufferGeometry();
+    tetherGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    this.tetherMat = new THREE.LineBasicMaterial({
+      color: 0xe0c378,
+      transparent: true,
+      opacity: 0.9,
+    });
+    this.tetherLine = new THREE.Line(tetherGeo, this.tetherMat);
+    this.tetherLine.frustumCulled = false;
+    this.tetherLine.visible = false;
+    this.aimGroup.add(this.tetherLine);
+
+    // 5. Dotted Parabolic Trajectory Preview Arc
+    this.trajectoryDots = [];
+    const dotGeo = new THREE.SphereGeometry(0.042, 12, 10);
+    for (let i = 0; i < TRAJECTORY_DOT_COUNT; i += 1) {
+      const t = i / (TRAJECTORY_DOT_COUNT - 1);
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xe0c378,
+        transparent: true,
+        opacity: 0.92 * (1 - t * 0.55),
+      });
+      const dot = new THREE.Mesh(dotGeo, mat);
+      dot.scale.setScalar(1.0 - t * 0.42);
+      dot.visible = false;
+      this.aimGroup.add(dot);
+      this.trajectoryDots.push(dot);
+    }
+  }
+
+  _createSquareHighlight(hexColor, opacity) {
+    const g = new THREE.Group();
+    const fillGeo = new THREE.PlaneGeometry(SQUARE_SIZE * 0.88, SQUARE_SIZE * 0.88);
+    fillGeo.rotateX(-Math.PI / 2);
+    const fill = new THREE.Mesh(
+      fillGeo,
+      new THREE.MeshBasicMaterial({
+        color: hexColor,
+        transparent: true,
+        opacity: opacity * 0.55,
+        side: THREE.DoubleSide,
+      })
+    );
+    fill.position.y = 0.008;
+
+    const ringGeo = new THREE.RingGeometry(SQUARE_SIZE * 0.41, SQUARE_SIZE * 0.47, 36);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ring = new THREE.Mesh(
+      ringGeo,
+      new THREE.MeshBasicMaterial({
+        color: hexColor,
+        transparent: true,
+        opacity,
+        side: THREE.DoubleSide,
+      })
+    );
+    ring.position.y = 0.012;
+    g.add(fill, ring);
+    return g;
+  }
+
+  _bindEvents() {
+    this._onResize = () => {
+      if (this.disposed) return;
+      const w = Math.max(this.container.clientWidth || window.innerWidth, 1);
+      const h = Math.max(this.container.clientHeight || window.innerHeight, 1);
+      this.camera.aspect = w / h;
+      this.renderer.setSize(w, h);
+      this._applyCameraViewOffset(this.appliedOffsetXFrac, this.appliedOffsetYFrac, true);
+      if (this.scrollProgress <= this.heroThreshold) {
+        const heroDef = this._getHeroDefaultPose();
+        this._applyCameraViewOffset(heroDef.viewOffsetXFrac, heroDef.viewOffsetYFrac, true);
+      }
+    };
+
+    this._onPointerMove = (e) => {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      this.pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointerNDC.y = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+      this.parallaxTarget.set(this.pointerNDC.x, this.pointerNDC.y);
+
+      if (!this.ready || !this.arenaActive) return;
+
+      if (this.isDragging) {
+        this._updatePullFromPointer(e);
+        return;
+      }
+
+      if (this._canInteract()) {
+        this._updateHoverFromPointer(e);
+      } else {
+        this._clearHover();
+      }
+    };
+
+    this._onPointerDown = (e) => {
+      if (!this.ready) return;
+      if (e.pointerType === 'touch' && this.controls) {
+        this.controls.enableZoom = true;
+      }
+
+      if (!this.arenaActive) {
+        // Hero 360 showcase: OrbitControls handles rotation & pinch zoom
+        return;
+      }
+
+      this.soundEngine?.ensureContext();
+
+      if (!this._canInteract()) {
+        return;
+      }
+
+      const targetSq = this._findLegalPieceAtPointer(e);
+      if (!targetSq) {
+        this.controls.enabled = true;
+        return;
+      }
+
+      this.controls.enabled = false;
+      if (this.camTween) {
+        this.camTween.kill();
+        this.camTween = null;
+      }
+      this.isDragging = true;
+      this.dragOriginSquare = targetSq;
+      this.focusSquare = targetSq;
+      this._clearHover();
+      this.renderer.domElement.setPointerCapture?.(e.pointerId);
+      this.renderer.domElement.style.cursor = 'grabbing';
+
+      const sqXZ = squareToWorldXZ(targetSq);
+      this.originTileMesh.position.set(sqXZ.x, 0, sqXZ.z);
+      this.originTileMesh.visible = true;
+      this._setPieceRimGlow(this.pieceMeshesBySquare.get(targetSq), 0xe0c378, 0.3);
+
+      this.callbacks.onDragChange?.(true);
+      this._updatePullFromPointer(e);
+    };
+
+    this._onWheelCapture = (e) => {
+      if (!this.controls || !this.controls.enabled) return;
+      // Pinch-to-zoom (ctrlKey on trackpads) or Cmd/Ctrl/Alt/Shift+Scroll zooms 3D view;
+      // plain vertical scroll passes straight to GSAP ScrollTrigger!
+      const zoomIntent = Boolean(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey);
+      this.controls.enableZoom = zoomIntent;
+      if (zoomIntent && !this.arenaActive && this.scrollProgress <= this.heroThreshold) {
+        this._pauseHeroAutoRotateAndScheduleResume();
+      }
+    };
+
+    this._onPointerUp = (e) => {
+      if (!this.isDragging) return;
+      this.isDragging = false;
+      this.controls.enabled = this.arenaActive && !this.flightState;
+      this.renderer.domElement.releasePointerCapture?.(e.pointerId);
+      this.renderer.domElement.style.cursor = 'default';
+      this.callbacks.onDragChange?.(false);
+      this._releaseSlingshot();
+    };
+
+    window.addEventListener('resize', this._onResize);
+    window.addEventListener('pointermove', this._onPointerMove);
+    this.renderer.domElement.addEventListener('pointerdown', this._onPointerDown, { capture: true });
+    this.renderer.domElement.addEventListener('wheel', this._onWheelCapture, { capture: true, passive: true });
+    window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('pointercancel', this._onPointerUp);
+  }
+
+  _canInteract() {
+    if (this.flightState || this.pendingPromotion || this.chess.isGameOver()) return false;
+    if (this.cameraState !== CAMERA_STATES.AIM_READY) return false;
+    if (this.gameMode === 'ai' && this.chess.turn() === 'b') return false;
+    return true;
+  }
+
+  async init() {
+    await RAPIER.init();
+    if (this.disposed) return;
+
+    this.rapierWorld = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
+    const floorBody = this.rapierWorld.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    this.rapierWorld.createCollider(
+      RAPIER.ColliderDesc.cuboid(BOARD_WIDTH / 2, 0.29, BOARD_WIDTH / 2)
+        .setTranslation(0, -0.29, 0)
+        .setFriction(0.68)
+        .setRestitution(0.22),
+      floorBody
+    );
+
+    const manifestResp = await fetch('/assets/assets-manifest.json');
+    if (this.disposed) return;
+    if (!manifestResp.ok) throw new Error('Failed to load assets-manifest.json');
+    this.manifest = await manifestResp.json();
+    if (this.disposed) return;
+
+    const loader = new GLTFLoader();
+    const loadGLB = (file) =>
+      new Promise((resolve, reject) => {
+        loader.load(`/assets/${file}`, resolve, undefined, reject);
+      });
+
+    const [boardGltf, ...pieceGltfs] = await Promise.all([
+      loadGLB(this.manifest.board.file),
+      ...PIECE_ASSET_KEYS.map((key) => loadGLB(this.manifest.pieces[key].file)),
+    ]);
+
+    if (this.disposed) return;
+
+    this._prepareBoard(boardGltf.scene);
+    this.pieceTemplates = {};
+    PIECE_ASSET_KEYS.forEach((key, idx) => {
+      this._prepareTemplate(pieceGltfs[idx].scene);
+      this.pieceTemplates[key] = pieceGltfs[idx].scene;
+    });
+
+    this.syncPiecesFromChess();
+    this._emitHUD();
+    // Pre-warm Stockfish 19 WASM worker silently in background
+    this.botEngine.ensureWorker().catch(() => {});
+
+    this.ready = true;
+    if (this.renderer?.domElement && !this.arenaActive) {
+      this.renderer.domElement.style.cursor = 'grab';
+    }
+    this.callbacks.onReady?.();
+    this._startLoop();
+  }
+
+  _prepareMaterial(mat) {
+    if (!mat) return;
+    if (mat.metalness > 0.5) {
+      mat.envMapIntensity = 1.25;
+    } else if (mat.roughness < 0.25) {
+      mat.envMapIntensity = 0.9;
+    } else {
+      mat.envMapIntensity = 0.65;
+    }
+    mat.needsUpdate = true;
+  }
+
+  _prepareBoard(boardScene) {
+    boardScene.traverse((child) => {
+      if (child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => this._prepareMaterial(m));
+        } else {
+          this._prepareMaterial(child.material);
+        }
+      }
+    });
+    this.boardMeshGroup.add(boardScene);
+  }
+
+  _prepareTemplate(root) {
+    root.traverse((child) => {
+      if (child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => this._prepareMaterial(m));
+        } else {
+          this._prepareMaterial(child.material);
+        }
+      }
+    });
+  }
+
+  _spawnPieceMesh(color, type, square) {
+    const key = assetKeyFromChessPiece(color, type);
+    const template = this.pieceTemplates[key];
+    const mesh = template.clone(true);
+    mesh.scale.setScalar(WORLD_SCALE);
+
+    // Clone materials per piece so individual hover/drag rim highlights never leak
+    const clonedMats = [];
+    mesh.traverse((child) => {
+      if (child.isMesh) {
+        if (Array.isArray(child.material)) {
+          child.material = child.material.map((m) => {
+            const c = m.clone();
+            clonedMats.push(c);
+            return c;
+          });
+        } else if (child.material) {
+          const c = child.material.clone();
+          clonedMats.push(c);
+          child.material = c;
+        }
+      }
+    });
+
+    const xz = squareToWorldXZ(square);
+    mesh.position.set(xz.x, BOARD_SURFACE_Y, xz.z);
+    this.piecesGroup.add(mesh);
+
+    const entry = { square, color, type, mesh, mats: clonedMats };
+    this.pieceMeshesBySquare.set(square, entry);
+    return entry;
+  }
+
+  syncPiecesFromChess() {
+    for (const entry of this.pieceMeshesBySquare.values()) {
+      this.piecesGroup.remove(entry.mesh);
+    }
+    this.pieceMeshesBySquare.clear();
+
+    const grid = this.chess.board();
+    for (let r = 0; r < 8; r += 1) {
+      for (let f = 0; f < 8; f += 1) {
+        const cell = grid[r][f];
+        if (!cell) continue;
+        const sq = `${FILES[f]}${8 - r}`;
+        this._spawnPieceMesh(cell.color, cell.type, sq);
+      }
+    }
+
+    this._updateCheckHighlight();
+  }
+
+  _setPieceRimGlow(entry, hex = 0x000000, intensity = 0) {
+    if (!entry) return;
+    entry.mats.forEach((m) => {
+      if (m.emissive) {
+        m.emissive.setHex(hex);
+        m.emissiveIntensity = intensity;
+      }
+    });
+  }
+
+  _clearHover() {
+    if (this.hoveredSquare) {
+      const prev = this.pieceMeshesBySquare.get(this.hoveredSquare);
+      this._setPieceRimGlow(prev, 0x000000, 0);
+      this.hoveredSquare = null;
+      this.renderer.domElement.style.cursor = 'default';
+    }
+  }
+
+  _raycastBoardLocal(e, planeY = 0) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -(((e.clientY - rect.top) / rect.height) * 2 - 1)
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+
+    const localPlane = this.boardPlane.clone();
+    localPlane.constant = -planeY;
+    localPlane.applyMatrix4(this.boardRotatorGroup.matrixWorld);
+
+    const hitWorld = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(localPlane, hitWorld)) return null;
+    return this.boardRotatorGroup.worldToLocal(hitWorld);
+  }
+
+  _findLegalPieceAtPointer(e) {
+    const turn = this.chess.turn();
+    const legalPieces = [];
+    for (const entry of this.pieceMeshesBySquare.values()) {
+      if (entry.color === turn && this.chess.moves({ square: entry.square, verbose: true }).length > 0) {
+        legalPieces.push(entry);
+      }
+    }
+
+    // 1. Direct mesh intersection first (tall kings/queens/knights feel natural to click)
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -(((e.clientY - rect.top) / rect.height) * 2 - 1)
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+
+    const hits = this.raycaster.intersectObjects(
+      legalPieces.map((p) => p.mesh),
+      true
+    );
+    if (hits.length > 0) {
+      let obj = hits[0].object;
+      while (obj && obj.parent !== this.piecesGroup) obj = obj.parent;
+      const found = legalPieces.find((p) => p.mesh === obj);
+      if (found) return found.square;
+    }
+
+    // 2. Fallback board-plane proximity radius around square base
+    const localHit = this._raycastBoardLocal(e, 0.12);
+    if (!localHit) return null;
+    let bestSq = null;
+    let bestDist = 0.34;
+    for (const entry of legalPieces) {
+      const xz = squareToWorldXZ(entry.square);
+      const d = Math.hypot(localHit.x - xz.x, localHit.z - xz.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestSq = entry.square;
+      }
+    }
+    return bestSq;
+  }
+
+  _updateHoverFromPointer(e) {
+    const sq = this._findLegalPieceAtPointer(e);
+    if (sq !== this.hoveredSquare) {
+      this._clearHover();
+      if (sq) {
+        this.hoveredSquare = sq;
+        this.focusSquare = sq;
+        this._setPieceRimGlow(this.pieceMeshesBySquare.get(sq), 0xc9a34a, 0.22);
+        this.renderer.domElement.style.cursor = 'grab';
+      }
+    }
+  }
+
+  _updatePullFromPointer(e) {
+    const originSq = this.dragOriginSquare;
+    const entry = this.pieceMeshesBySquare.get(originSq);
+    if (!entry) return;
+
+    const localHit = this._raycastBoardLocal(e, 0.14);
+    if (!localHit) return;
+
+    const originXZ = squareToWorldXZ(originSq);
+    let rawPullX = localHit.x - originXZ.x;
+    let rawPullZ = localHit.z - originXZ.z;
+    const rawDist = Math.hypot(rawPullX, rawPullZ);
+    const clampedDist = Math.min(rawDist, MAX_PULL_DISTANCE);
+
+    if (rawDist > 1e-5) {
+      rawPullX = (rawPullX / rawDist) * clampedDist;
+      rawPullZ = (rawPullZ / rawDist) * clampedDist;
+    }
+
+    const pullNorm = clampedDist / MAX_PULL_DISTANCE;
+    const powerPct = Math.round(pullNorm * 100);
+
+    // Visibly pull piece slightly backward along slingshot draw vector
+    const drawOffsetFactor = 0.36;
+    const drawnX = originXZ.x + rawPullX * drawOffsetFactor;
+    const drawnZ = originXZ.z + rawPullZ * drawOffsetFactor;
+    const drawnY = BOARD_SURFACE_Y + 0.1 * pullNorm;
+    entry.mesh.position.set(drawnX, drawnY, drawnZ);
+
+    // Launch direction points strictly opposite pull vector
+    const forwardX = clampedDist > 1e-4 ? -rawPullX / clampedDist : 0;
+    const forwardZ = clampedDist > 1e-4 ? -rawPullZ / clampedDist : -1;
+
+    if (pullNorm > CANCEL_PULL_NORM) {
+      entry.mesh.rotation.x = forwardZ * 0.15 * pullNorm;
+      entry.mesh.rotation.z = -forwardX * 0.15 * pullNorm;
+    } else {
+      entry.mesh.rotation.set(0, 0, 0);
+    }
+
+    const throwDist = pullNorm * MAX_THROW_SQUARES * SQUARE_SIZE;
+    const predLandX = originXZ.x + forwardX * throwDist;
+    const predLandZ = originXZ.z + forwardZ * throwDist;
+
+    const ev = this._evaluateLandingTarget(
+      originSq,
+      entry.type,
+      originXZ,
+      { x: predLandX, z: predLandZ },
+      forwardX,
+      forwardZ,
+      throwDist,
+      pullNorm
+    );
+    ev.powerPct = powerPct;
+    ev.drawnPos = new THREE.Vector3(drawnX, drawnY, drawnZ);
+    const snapOrRawDest =
+      (ev.status === 'legal' || ev.status === 'capture') && ev.landingSquare
+        ? squareToWorldXZ(ev.landingSquare)
+        : { x: predLandX, z: predLandZ };
+    ev.targetPos = new THREE.Vector3(snapOrRawDest.x, BOARD_SURFACE_Y, snapOrRawDest.z);
+    ev.ballistic = computeBallisticForDisplacement(ev.drawnPos, snapOrRawDest, entry.type);
+    this.dragEvaluation = ev;
+
+    this._renderAimGuides(originXZ, entry.mesh.position, ev);
+    if (pullNorm > CANCEL_PULL_NORM) {
+      this.soundEngine?.playPullTick(powerPct);
+    }
+
+    this.callbacks.onTelemetry?.({
+      selectedLabel: `${entry.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[entry.type]} — ${originSq}`,
+      powerPct,
+      distanceSquares: Number((throwDist / SQUARE_SIZE).toFixed(1)),
+      landingSquare: ev.landingSquare || 'OUT',
+      status: ev.status,
+      reason: ev.reason,
+    });
+  }
+
+  _evaluateLandingTarget(originSq, pieceType, originXZ, targetXZ, dirX, dirZ, throwDist, pullNorm) {
+    if (pullNorm <= CANCEL_PULL_NORM) {
+      return {
+        status: 'cancel',
+        landingSquare: originSq,
+        matchedMoves: [],
+        reason: 'Release to cancel pull',
+      };
+    }
+
+    const landingSquare = worldXZToSquare(targetXZ.x, targetXZ.z);
+    const legalMoves = this.chess.moves({ square: originSq, verbose: true });
+    const matchedMoves = landingSquare
+      ? legalMoves.filter((m) => m.to === landingSquare)
+      : [];
+
+    if (matchedMoves.length > 0) {
+      const m = matchedMoves[0];
+      const isCapture = m.flags.includes('c') || m.flags.includes('e');
+      return {
+        status: isCapture ? 'capture' : 'legal',
+        landingSquare,
+        matchedMoves,
+        reason: isCapture ? `Legal capture (${m.san})` : `Legal move (${m.san})`,
+      };
+    }
+
+    if (!landingSquare) {
+      return {
+        status: 'illegal',
+        landingSquare: null,
+        matchedMoves: [],
+        reason: 'Too strong! Overshot the board',
+      };
+    }
+
+    if (landingSquare === originSq) {
+      return {
+        status: 'cancel',
+        landingSquare: originSq,
+        matchedMoves: [],
+        reason: 'Release to cancel pull',
+      };
+    }
+
+    // Check if there are legal squares along approximately the aimed ray
+    let minRayDist = Infinity;
+    let maxRayDist = -Infinity;
+    let rayLegalTarget = null;
+    for (const m of legalMoves) {
+      const destXZ = squareToWorldXZ(m.to);
+      const vx = destXZ.x - originXZ.x;
+      const vz = destXZ.z - originXZ.z;
+      const len = Math.hypot(vx, vz);
+      if (len < 1e-4) continue;
+      const dot = (vx / len) * dirX + (vz / len) * dirZ;
+      if (dot > 0.91) {
+        if (len < minRayDist) minRayDist = len;
+        if (len > maxRayDist) {
+          maxRayDist = len;
+          rayLegalTarget = m.to;
+        }
+      }
+    }
+
+    let reason = `Illegal destination (${landingSquare}) for ${PIECE_NAMES[pieceType]}`;
+    if (rayLegalTarget) {
+      if (throwDist > maxRayDist) {
+        reason = `Too strong! Overshot ${rayLegalTarget}`;
+      } else if (throwDist < minRayDist) {
+        reason = 'Too soft! Pull further';
+      }
+    }
+
+    return {
+      status: 'illegal',
+      landingSquare,
+      matchedMoves: [],
+      reason,
+    };
+  }
+
+  _renderAimGuides(originXZ, drawnPos, ev) {
+    if (ev.status === 'cancel') {
+      this.tetherLine.visible = false;
+      this.landingTileGroup.visible = false;
+      this._hideTrajectory();
+      return;
+    }
+
+    let accentHex = 0xe0c378;
+    let fillHex = 0x55a868;
+    if (ev.status === 'legal') {
+      accentHex = 0x7fd68e;
+      fillHex = 0x4ca662;
+    } else if (ev.status === 'capture') {
+      accentHex = 0xe06b5c;
+      fillHex = 0xb8372a;
+    } else {
+      accentHex = 0xd98648;
+      fillHex = 0x9e3b24;
+    }
+
+    // 1. Elastic pull line
+    const posArr = this.tetherLine.geometry.attributes.position.array;
+    posArr[0] = originXZ.x;
+    posArr[1] = 0.08;
+    posArr[2] = originXZ.z;
+    posArr[3] = drawnPos.x;
+    posArr[4] = drawnPos.y + 0.12;
+    posArr[5] = drawnPos.z;
+    this.tetherLine.geometry.attributes.position.needsUpdate = true;
+    this.tetherMat.color.setHex(accentHex);
+    this.tetherLine.visible = true;
+
+    // 2. Landing square indicator (snapped cleanly to square grid if on board)
+    if (ev.landingSquare) {
+      const snapXZ = squareToWorldXZ(ev.landingSquare);
+      this.landingTileGroup.position.set(snapXZ.x, 0, snapXZ.z);
+    } else {
+      const clampX = THREE.MathUtils.clamp(ev.targetPos.x, -BOARD_HALF_FIELD - 0.35, BOARD_HALF_FIELD + 0.35);
+      const clampZ = THREE.MathUtils.clamp(ev.targetPos.z, -BOARD_HALF_FIELD - 0.35, BOARD_HALF_FIELD + 0.35);
+      this.landingTileGroup.position.set(clampX, 0, clampZ);
+    }
+    this.landingFillMat.color.setHex(fillHex);
+    this.landingBorderMat.color.setHex(accentHex);
+    this.landingTileGroup.visible = true;
+
+    // 3. Parabolic dotted trajectory matching EXACT launch solver p0 + v0*t + 0.5*g*t^2
+    const { vx, vy, vz, duration } = ev.ballistic;
+    const p0 = drawnPos;
+    for (let i = 0; i < TRAJECTORY_DOT_COUNT; i += 1) {
+      const frac = (i + 1) / TRAJECTORY_DOT_COUNT;
+      const t = frac * duration;
+      const x = p0.x + vx * t;
+      const z = p0.z + vz * t;
+      const y = Math.max(0.02, p0.y + vy * t + 0.5 * GRAVITY_Y * t * t + 0.08 * (1 - frac));
+      const dot = this.trajectoryDots[i];
+      dot.position.set(x, y, z);
+      dot.material.color.setHex(accentHex);
+      dot.visible = true;
+    }
+  }
+
+  _hideTrajectory() {
+    for (const dot of this.trajectoryDots) dot.visible = false;
+  }
+
+  _clearAimVisuals() {
+    this.originTileMesh.visible = false;
+    this.landingTileGroup.visible = false;
+    this.tetherLine.visible = false;
+    this._hideTrajectory();
+  }
+
+  _releaseSlingshot() {
+    const originSq = this.dragOriginSquare;
+    const ev = this.dragEvaluation;
+    const entry = this.pieceMeshesBySquare.get(originSq);
+
+    this.dragOriginSquare = null;
+    this.dragEvaluation = null;
+    this._clearAimVisuals();
+
+    this.callbacks.onTelemetry?.({
+      selectedLabel: 'Drag any active piece',
+      powerPct: 0,
+      distanceSquares: 0,
+      landingSquare: '—',
+      status: 'idle',
+      reason: '',
+    });
+
+    if (!entry) return;
+    this._setPieceRimGlow(entry, 0x000000, 0);
+
+    if (!ev || ev.status === 'cancel') {
+      this.soundEngine?.playCancel();
+      const xz = squareToWorldXZ(originSq);
+      gsap.to(entry.mesh.position, {
+        x: xz.x,
+        y: BOARD_SURFACE_Y,
+        z: xz.z,
+        duration: 0.24,
+        ease: 'back.out(1.7)',
+      });
+      gsap.to(entry.mesh.rotation, { x: 0, z: 0, duration: 0.2 });
+      return;
+    }
+
+    this._launchPieceArc(entry, ev);
+  }
+
+  _launchPieceArc(entry, ev, { isAI = false } = {}) {
+    const isLegal = ev.status === 'legal' || ev.status === 'capture';
+    const matchedMoves = ev.matchedMoves || [];
+    const originXZ = squareToWorldXZ(entry.square);
+    const destPos = isLegal
+      ? squareToWorldXZ(ev.landingSquare)
+      : { x: ev.targetPos.x, z: ev.targetPos.z };
+
+    const startPos = entry.mesh.position.clone();
+    const ballistic = computeBallisticForDisplacement(startPos, destPos, entry.type);
+
+    clearTimeout(this.impactHoldTimer);
+    if (this.cameraPreset === 5 && this.camTween) {
+      this.camTween.kill();
+      this.camTween = null;
+    }
+
+    this.soundEngine?.playLaunch(ev.powerPct || 55);
+    this.cameraState = CAMERA_STATES.FOLLOW_FLIGHT;
+    this.callbacks.onCameraStateChange?.(this.cameraState);
+
+    this.flightState = {
+      entry,
+      originSquare: entry.square,
+      originXZ,
+      startPos,
+      destPos,
+      vx: ballistic.vx,
+      vy: ballistic.vy,
+      vz: ballistic.vz,
+      duration: ballistic.duration,
+      elapsed: 0,
+      isLegal,
+      matchedMoves,
+      reason: ev.reason,
+      captureTriggered: false,
+      isAI,
+    };
+  }
+
+  _triggerCaptureKnockback(victimEntry, impactDirXZ) {
+    if (!victimEntry) return;
+    this.pieceMeshesBySquare.delete(victimEntry.square);
+    this.piecesGroup.remove(victimEntry.mesh);
+    this.knockbackGroup.add(victimEntry.mesh);
+
+    const pos = victimEntry.mesh.position;
+    const info = this.manifest.pieces[assetKeyFromChessPiece(victimEntry.color, victimEntry.type)];
+    const h = info.height * WORLD_SCALE;
+    const r = info.baseRadius * WORLD_SCALE;
+
+    const rb = this.rapierWorld.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(pos.x, pos.y + 0.04, pos.z)
+        .setLinearDamping(0.22)
+        .setAngularDamping(0.25)
+    );
+    this.rapierWorld.createCollider(
+      RAPIER.ColliderDesc.cylinder(h / 2, r * 0.85)
+        .setTranslation(0, h / 2, 0)
+        .setMass(1.4)
+        .setRestitution(0.3)
+        .setFriction(0.45),
+      rb
+    );
+
+    const dir = new THREE.Vector2(impactDirXZ.x, impactDirXZ.z);
+    if (dir.lengthSq() < 1e-5) dir.set(0, -1);
+    dir.normalize();
+
+    // Launch captured piece dramatically off the board!
+    rb.setLinvel(
+      {
+        x: dir.x * 4.8 + (Math.random() - 0.5) * 1.4,
+        y: 3.4,
+        z: dir.y * 4.8 + (Math.random() - 0.5) * 1.4,
+      },
+      true
+    );
+    rb.setAngvel(
+      {
+        x: dir.y * 9.5,
+        y: (Math.random() - 0.5) * 6.0,
+        z: -dir.x * 9.5,
+      },
+      true
+    );
+
+    this.knockbackBodies.push({
+      mesh: victimEntry.mesh,
+      body: rb,
+      life: 0,
+      maxLife: 2.2,
+    });
+
+    this.shakeTrauma = 0.65;
+    this.cameraState = CAMERA_STATES.CAPTURE_IMPACT;
+    this.callbacks.onCameraStateChange?.(this.cameraState);
+    this.soundEngine?.playCaptureCrash();
+    this._spawnImpactSparks(new THREE.Vector3(pos.x, 0.25, pos.z), 18, true);
+    this._emitPopupOnSquare(victimEntry.square, 'CAPTURE!', `${PIECE_NAMES[victimEntry.type]} Taken`);
+  }
+
+  _spawnImpactSparks(localPos, count = 10, intense = false) {
+    const geom = new THREE.OctahedronGeometry(intense ? 0.04 : 0.026, 0);
+    for (let i = 0; i < count; i += 1) {
+      const isGold = i % 2 === 0;
+      const mat = new THREE.MeshBasicMaterial({
+        color: isGold ? 0xe0c378 : 0x5c3c2a,
+        transparent: true,
+        opacity: 1,
+      });
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.position.copy(localPos);
+      this.particlesGroup.add(mesh);
+
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (intense ? 1.8 : 0.9) + Math.random() * (intense ? 2.8 : 1.4);
+      this.particles.push({
+        mesh,
+        vel: new THREE.Vector3(
+          Math.cos(ang) * spd,
+          (intense ? 1.8 : 0.8) + Math.random() * 1.9,
+          Math.sin(ang) * spd
+        ),
+        life: 0,
+        maxLife: intense ? 0.58 : 0.38,
+      });
+    }
+  }
+
+  _emitPopupOnSquare(square, title, subtitle = '') {
+    const xz = squareToWorldXZ(square);
+    const localPos = new THREE.Vector3(xz.x, 0.65, xz.z);
+    const worldPos = localPos.applyMatrix4(this.boardRotatorGroup.matrixWorld);
+    const proj = worldPos.project(this.camera);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const x = rect.left + ((proj.x + 1) * 0.5) * rect.width;
+    const y = rect.top + ((-proj.y + 1) * 0.5) * rect.height;
+    this.callbacks.onFloatingPopup?.({
+      id: `${Date.now()}_${Math.random()}`,
+      title,
+      subtitle,
+      x,
+      y,
+    });
+  }
+
+  _finalizeFlightLanding(fs) {
+    this.flightState = null;
+
+    if (!fs.isLegal) {
+      // Foul / Overshoot / Short: wooden bounce + spring back cleanly
+      this.soundEngine?.playFoulBounce();
+      this._spawnImpactSparks(new THREE.Vector3(fs.destPos.x, 0.08, fs.destPos.z), 8, false);
+      this.callbacks.onToast?.({ type: 'warn', text: fs.reason || 'Illegal square — try again!' });
+
+      const originXZ = fs.originXZ;
+      gsap.timeline()
+        .to(fs.entry.mesh.position, { y: 0.24, duration: 0.14, ease: 'power1.out' })
+        .to(fs.entry.mesh.position, {
+          x: originXZ.x,
+          y: BOARD_SURFACE_Y,
+          z: originXZ.z,
+          duration: 0.36,
+          ease: 'back.out(1.4)',
+          onComplete: () => {
+            fs.entry.mesh.rotation.set(0, 0, 0);
+            this._handlePostFoulStrict();
+          },
+        });
+      gsap.to(fs.entry.mesh.rotation, { x: 0, y: 0, z: 0, duration: 0.38 });
+      return;
+    }
+
+    // Legal chess landing!
+    const primaryMove = fs.matchedMoves[0];
+    fs.entry.mesh.position.set(fs.destPos.x, BOARD_SURFACE_Y, fs.destPos.z);
+    fs.entry.mesh.rotation.set(0, 0, 0);
+
+    if (!fs.captureTriggered) {
+      this.soundEngine?.playSquareLand();
+      this._spawnImpactSparks(new THREE.Vector3(fs.destPos.x, 0.04, fs.destPos.z), 9, false);
+    }
+
+    // Check if human Pawn Promotion is required (4 moves in matchedMoves with promotion flag)
+    if (!fs.isAI && primaryMove.promotion) {
+      this.pendingPromotion = {
+        entry: fs.entry,
+        from: primaryMove.from,
+        to: primaryMove.to,
+        color: fs.entry.color,
+      };
+      this.callbacks.onPromotionRequired?.(this.pendingPromotion);
+      return;
+    }
+
+    this._commitChessMove(fs.entry, primaryMove);
+  }
+
+  completePromotion(choice = 'q') {
+    if (!this.pendingPromotion) return;
+    const { entry, from, to, color } = this.pendingPromotion;
+    this.pendingPromotion = null;
+    this.callbacks.onPromotionRequired?.(null);
+
+    const moveObj = { from, to, promotion: choice };
+    // Swap pawn mesh cleanly for promoted piece mesh
+    this.pieceMeshesBySquare.delete(from);
+    this.piecesGroup.remove(entry.mesh);
+    const promotedEntry = this._spawnPieceMesh(color, choice, to);
+    if (!this.reducedMotion) {
+      promotedEntry.mesh.scale.setScalar(WORLD_SCALE * 0.5);
+      gsap.to(promotedEntry.mesh.scale, {
+        x: WORLD_SCALE,
+        y: WORLD_SCALE,
+        z: WORLD_SCALE,
+        duration: 0.35,
+        ease: 'back.out(1.8)',
+      });
+    }
+    this.chess.move(moveObj);
+    this._afterMoveCommitted(to, moveObj);
+  }
+
+  _commitChessMove(entry, move) {
+    // Move entry in map cleanly
+    this.pieceMeshesBySquare.delete(entry.square);
+    entry.square = move.to;
+    this.pieceMeshesBySquare.set(move.to, entry);
+
+    // Handle AI / non-human promotion cleanly (swap mesh if AI promotes)
+    if (move.promotion) {
+      this.piecesGroup.remove(entry.mesh);
+      this._spawnPieceMesh(move.color, move.promotion, move.to);
+    }
+
+    // Special Castling: smoothly arc the Rook over the King too!
+    if (move.flags.includes('k') || move.flags.includes('q')) {
+      const rank = move.color === 'w' ? '1' : '8';
+      const rookFrom = move.flags.includes('k') ? `h${rank}` : `a${rank}`;
+      const rookTo = move.flags.includes('k') ? `f${rank}` : `d${rank}`;
+      const rookEntry = this.pieceMeshesBySquare.get(rookFrom);
+      if (rookEntry) {
+        this.pieceMeshesBySquare.delete(rookFrom);
+        rookEntry.square = rookTo;
+        this.pieceMeshesBySquare.set(rookTo, rookEntry);
+        const destXZ = squareToWorldXZ(rookTo);
+        gsap.to(rookEntry.mesh.position, { x: destXZ.x, z: destXZ.z, duration: 0.42, ease: 'power2.inOut' });
+        gsap.timeline()
+          .to(rookEntry.mesh.position, { y: 0.52, duration: 0.21, ease: 'power1.out' })
+          .to(rookEntry.mesh.position, { y: BOARD_SURFACE_Y, duration: 0.21, ease: 'power1.in' });
+      }
+      this.soundEngine?.playCastle();
+      this._emitPopupOnSquare(move.to, 'CASTLE!', move.san);
+    }
+
+    this.chess.move(move);
+    this._afterMoveCommitted(move.to, move);
+  }
+
+  _afterMoveCommitted(destSquare, move) {
+    this._updateCheckHighlight();
+    this._emitHUD();
+
+    if (this.chess.isCheckmate()) {
+      const winner = this.chess.turn() === 'w' ? 'Black' : 'White';
+      this.soundEngine?.playCheckmate();
+      this._emitPopupOnSquare(destSquare, 'CHECKMATE!', `${winner} Wins`);
+      this.callbacks.onGameOver?.({
+        status: 'checkmate',
+        winner,
+        moveCount: this.chess.history().length,
+      });
+    } else if (this.chess.isStalemate() || this.chess.isDraw()) {
+      const reason = this.chess.isStalemate()
+        ? 'Stalemate'
+        : this.chess.isInsufficientMaterial()
+          ? 'Insufficient Material'
+          : 'Draw';
+      this.soundEngine?.playCheckmate();
+      this.callbacks.onGameOver?.({
+        status: 'draw',
+        winner: reason,
+        moveCount: this.chess.history().length,
+      });
+    } else {
+      if (this.chess.inCheck()) {
+        this.soundEngine?.playCheck();
+        const threatenedColor = this.chess.turn();
+        const kingSq = this._findKingSquare(threatenedColor);
+        if (kingSq) {
+          this._emitPopupOnSquare(kingSq, 'CHECK!', 'Defend the King');
+        }
+      }
+
+      if (this.gameMode === '2p' && this.autoFlip) {
+        this.setBoardFlipped(this.chess.turn() === 'b');
+      } else if (this.gameMode === 'ai' && this.chess.turn() === 'b') {
+        this._scheduleAIMove();
+      }
+    }
+
+    this.cameraState = CAMERA_STATES.AIM_READY;
+    this.callbacks.onCameraStateChange?.(this.cameraState);
+
+    if (this.cameraPreset === 5 && this.arenaActive) {
+      // Dynamic Follow: brief impact hold before smoothly gliding back to ready angle
+      const holdMs = move.captured ? (this.reducedMotion ? 120 : 480) : (this.reducedMotion ? 80 : 260);
+      clearTimeout(this.impactHoldTimer);
+      this.impactHoldTimer = setTimeout(() => {
+        if (!this.disposed && this.arenaActive && !this.flightState && this.cameraPreset === 5) {
+          this.controls.enabled = true;
+          this._tweenToPresetPose(5, { duration: 0.84 });
+        }
+      }, holdMs);
+    } else {
+      if (this.arenaActive) this.controls.enabled = true;
+      if (this.cameraPreset === 3 && this.arenaActive && !(this.gameMode === '2p' && this.autoFlip)) {
+        this._tweenToPresetPose(3, { duration: 0.72 });
+      }
+    }
+  }
+
+  _handlePostFoulStrict() {
+    if (this.strictMode && !this.chess.inCheck() && !this.chess.isGameOver()) {
+      const nextColor = this.chess.turn() === 'w' ? 'b' : 'w';
+      try {
+        this.chess.setTurn(nextColor);
+        this.callbacks.onToast?.({
+          type: 'warn',
+          text: `Strict Mode: Turn forfeited to ${nextColor === 'w' ? 'White' : 'Black'}`,
+        });
+        this._emitHUD();
+        if (this.gameMode === '2p' && this.autoFlip) {
+          this.setBoardFlipped(nextColor === 'b');
+        } else if (this.gameMode === 'ai' && nextColor === 'b') {
+          this._scheduleAIMove();
+        }
+      } catch {
+        // Keep current turn if setTurn refused
+      }
+    } else if (this.strictMode && this.chess.inCheck()) {
+      this.callbacks.onToast?.({ type: 'warn', text: 'In Check — must play a legal escape!' });
+    }
+    this.cameraState = CAMERA_STATES.AIM_READY;
+    this.callbacks.onCameraStateChange?.(this.cameraState);
+    if (this.arenaActive) {
+      this.controls.enabled = true;
+      if (this.cameraPreset === 5) {
+        this._tweenToPresetPose(5, { duration: 0.72 });
+      }
+    }
+  }
+
+  _cancelAITurn() {
+    this.aiTurnToken += 1;
+    clearTimeout(this.aiPendingTimer);
+    if (this.aiTimeline) {
+      this.aiTimeline.kill();
+      this.aiTimeline = null;
+    }
+    if (this.aiDrawingOrigin) {
+      const { entry, fromXZ } = this.aiDrawingOrigin;
+      entry.mesh.position.set(fromXZ.x, BOARD_SURFACE_Y, fromXZ.z);
+      entry.mesh.rotation.set(0, 0, 0);
+      this._setPieceRimGlow(entry, 0x000000, 0);
+      this.aiDrawingOrigin = null;
+    }
+    this.botEngine.cancel();
+    if (this.botThinking) {
+      this.botThinking = false;
+      this._clearAimVisuals();
+      this.callbacks.onTelemetry?.({
+        selectedLabel: 'Drag any active piece',
+        powerPct: 0,
+        distanceSquares: 0,
+        landingSquare: '—',
+        status: 'idle',
+        reason: '',
+      });
+    }
+  }
+
+  async _scheduleAIMove() {
+    this._cancelAITurn();
+    const token = this.aiTurnToken;
+    if (
+      this.disposed ||
+      this.gameMode !== 'ai' ||
+      !this.arenaActive ||
+      this.chess.turn() !== 'b' ||
+      this.chess.isGameOver()
+    ) {
+      return;
+    }
+
+    this.botThinking = true;
+    this._emitHUD();
+
+    const tStart = performance.now();
+    const result = await this.botEngine.requestBestMove(this.chess, this.botDifficulty);
+    const elapsed = performance.now() - tStart;
+    const minPause = this.reducedMotion ? 200 : 720;
+    if (elapsed < minPause) {
+      await new Promise((res) => {
+        this.aiPendingTimer = setTimeout(res, minPause - elapsed);
+      });
+    }
+
+    if (
+      token !== this.aiTurnToken ||
+      this.disposed ||
+      this.gameMode !== 'ai' ||
+      !this.arenaActive ||
+      this.chess.turn() !== 'b' ||
+      this.chess.isGameOver()
+    ) {
+      this.botThinking = false;
+      this._emitHUD();
+      return;
+    }
+
+    const move = result?.move;
+    if (result?.engine) this.aiEngineLabel = result.engine;
+    if (!move) {
+      this.botThinking = false;
+      this._emitHUD();
+      return;
+    }
+
+    const entry = this.pieceMeshesBySquare.get(move.from);
+    if (!entry) {
+      this.botThinking = false;
+      this._emitHUD();
+      return;
+    }
+
+    const fromXZ = squareToWorldXZ(move.from);
+    const toXZ = squareToWorldXZ(move.to);
+    const dx = toXZ.x - fromXZ.x;
+    const dz = toXZ.z - fromXZ.z;
+    const dist = Math.hypot(dx, dz);
+    const dirX = dist > 1e-4 ? dx / dist : 0;
+    const dirZ = dist > 1e-4 ? dz / dist : 1;
+
+    const powerPct = Math.min(98, Math.max(10, Math.round((dist / (MAX_THROW_SQUARES * SQUARE_SIZE)) * 100)));
+    const pullBackMag = Math.min(0.46, Math.max(0.22, (powerPct / 100) * 0.56));
+    const isCapture = move.flags.includes('c') || move.flags.includes('e');
+    const drawState = { frac: 0 };
+
+    this.originTileMesh.position.set(fromXZ.x, 0, fromXZ.z);
+    this.originTileMesh.visible = true;
+    this._setPieceRimGlow(entry, 0xe0c378, 0.28);
+    this.aiDrawingOrigin = { entry, fromXZ };
+
+    const targetVec = new THREE.Vector3(toXZ.x, BOARD_SURFACE_Y, toXZ.z);
+
+    this.aiTimeline = gsap.timeline({
+      onComplete: () => {
+        this.aiTimeline = null;
+        this.aiDrawingOrigin = null;
+        if (
+          token !== this.aiTurnToken ||
+          this.disposed ||
+          this.gameMode !== 'ai' ||
+          this.chess.turn() !== 'b'
+        ) {
+          this._clearAimVisuals();
+          this._setPieceRimGlow(entry, 0x000000, 0);
+          entry.mesh.position.set(fromXZ.x, BOARD_SURFACE_Y, fromXZ.z);
+          entry.mesh.rotation.set(0, 0, 0);
+          this.botThinking = false;
+          this._emitHUD();
+          return;
+        }
+
+        const drawnPos = entry.mesh.position.clone();
+        this._clearAimVisuals();
+        this._setPieceRimGlow(entry, 0x000000, 0);
+        this.botThinking = false;
+        this.callbacks.onTelemetry?.({
+          selectedLabel: 'Drag any active piece',
+          powerPct: 0,
+          distanceSquares: 0,
+          landingSquare: '—',
+          status: 'idle',
+          reason: '',
+        });
+        this._emitHUD();
+
+        const finalEv = {
+          status: isCapture ? 'capture' : 'legal',
+          landingSquare: move.to,
+          matchedMoves: [move],
+          powerPct,
+          targetPos: targetVec,
+          ballistic: computeBallisticForDisplacement(drawnPos, toXZ, move.piece),
+        };
+        this._launchPieceArc(entry, finalEv, { isAI: true });
+      },
+    });
+
+    this.aiTimeline.to(drawState, {
+      frac: 1,
+      duration: this.reducedMotion ? 0.14 : 0.38,
+      ease: 'power2.out',
+      onUpdate: () => {
+        if (token !== this.aiTurnToken) return;
+        const p = drawState.frac;
+        const curPull = pullBackMag * p;
+        const curY = BOARD_SURFACE_Y + 0.09 * p;
+        entry.mesh.position.set(fromXZ.x - dirX * curPull, curY, fromXZ.z - dirZ * curPull);
+        entry.mesh.rotation.x = -dirZ * 0.13 * p;
+        entry.mesh.rotation.z = dirX * 0.13 * p;
+
+        const ballistic = computeBallisticForDisplacement(entry.mesh.position, toXZ, move.piece);
+        this._renderAimGuides(fromXZ, entry.mesh.position, {
+          status: isCapture ? 'capture' : 'legal',
+          landingSquare: move.to,
+          targetPos: targetVec,
+          ballistic,
+        });
+
+        const livePct = Math.round(powerPct * p);
+        if (p > 0.25) this.soundEngine?.playPullTick(livePct);
+        this.callbacks.onTelemetry?.({
+          selectedLabel: `Bot ${PIECE_NAMES[move.piece]} — ${move.from}`,
+          powerPct: livePct,
+          distanceSquares: Number(((dist / SQUARE_SIZE) * p).toFixed(1)),
+          landingSquare: move.to,
+          status: isCapture ? 'capture' : 'legal',
+          reason: isCapture ? `Bot aiming capture (${move.san})` : `Bot aiming (${move.san})`,
+        });
+      },
+    }).to({}, { duration: this.reducedMotion ? 0.05 : 0.2 });
+  }
+
+  _findKingSquare(color) {
+    for (const entry of this.pieceMeshesBySquare.values()) {
+      if (entry.color === color && entry.type === 'k') return entry.square;
+    }
+    return null;
+  }
+
+  _updateCheckHighlight() {
+    if (this.chess.inCheck()) {
+      const kSq = this._findKingSquare(this.chess.turn());
+      if (kSq) {
+        const xz = squareToWorldXZ(kSq);
+        this.checkKingRing.position.set(xz.x, 0, xz.z);
+        this.checkKingRing.visible = true;
+        return;
+      }
+    }
+    this.checkKingRing.visible = false;
+  }
+
+  _clearKnockbackBodies() {
+    for (const kb of this.knockbackBodies) {
+      this.knockbackGroup.remove(kb.mesh);
+      this.rapierWorld?.removeRigidBody(kb.body);
+    }
+    this.knockbackBodies = [];
+  }
+
+  undoMove() {
+    if (this.flightState || this.pendingPromotion) return;
+    this._cancelAITurn();
+    if (this.chess.history().length === 0) return;
+
+    this._clearKnockbackBodies();
+    this.chess.undo();
+    if (this.gameMode === 'ai' && this.chess.turn() === 'b' && this.chess.history().length > 0) {
+      this.chess.undo();
+    }
+    this.syncPiecesFromChess();
+    if (this.gameMode === '2p' && this.autoFlip) {
+      this.setBoardFlipped(this.chess.turn() === 'b');
+    }
+    this.callbacks.onGameOver?.(null);
+    this._emitHUD();
+  }
+
+  resetGame() {
+    this._cancelAITurn();
+    this._clearKnockbackBodies();
+    this.flightState = null;
+    this.isDragging = false;
+    this.pendingPromotion = null;
+    this._clearAimVisuals();
+    this.chess.reset();
+    this.syncPiecesFromChess();
+    if (this.autoFlip) this.setBoardFlipped(false);
+    this.callbacks.onPromotionRequired?.(null);
+    this.callbacks.onGameOver?.(null);
+    this.cameraState = this.arenaActive ? CAMERA_STATES.AIM_READY : CAMERA_STATES.HERO_IDLE;
+    this._emitHUD();
+  }
+
+  setGameMode(mode) {
+    this.gameMode = mode;
+    if (mode === '2p') {
+      this._cancelAITurn();
+    } else if (mode === 'ai' && this.boardFlipped) {
+      this.setBoardFlipped(false);
+    }
+    if (mode === 'ai' && this.chess.turn() === 'b' && this.arenaActive && !this.flightState) {
+      this._scheduleAIMove();
+    }
+    this._emitHUD();
+  }
+
+  setBotDifficulty(difficulty) {
+    this.botDifficulty = difficulty;
+    this._emitHUD();
+  }
+
+  setStrictMode(val) {
+    this.strictMode = Boolean(val);
+    this._emitHUD();
+  }
+
+  setAutoFlip(val) {
+    this.autoFlip = Boolean(val);
+    if (this.autoFlip && this.gameMode === '2p') {
+      this.setBoardFlipped(this.chess.turn() === 'b');
+    }
+    this._emitHUD();
+  }
+
+  setBoardFlipped(flipped) {
+    this.boardFlipped = Boolean(flipped);
+    gsap.to(this.boardRotatorGroup.rotation, {
+      y: this.boardFlipped ? Math.PI : 0,
+      duration: this.reducedMotion ? 0.15 : 0.72,
+      ease: 'power3.inOut',
+    });
+    if (this.cameraPreset === 3 && this.arenaActive) {
+      this._tweenToPresetPose(3, { duration: 0.72 });
+    }
+    this._emitHUD();
+  }
+
+  toggleFlipBoard() {
+    this.setBoardFlipped(!this.boardFlipped);
+  }
+
+  _resolveFocusSquare() {
+    const turn = this.chess.turn();
+    const candidates = [this.dragOriginSquare, this.hoveredSquare, this.focusSquare];
+    for (const sq of candidates) {
+      if (sq) {
+        const entry = this.pieceMeshesBySquare.get(sq);
+        if (entry && entry.color === turn) return sq;
+      }
+    }
+    // Fallback to most central active piece (e.g., e2/d2/d7/e7)
+    let bestSq = turn === 'w' ? 'e2' : 'e7';
+    let bestDist = Infinity;
+    for (const entry of this.pieceMeshesBySquare.values()) {
+      if (entry.color !== turn) continue;
+      if (this.chess.moves({ square: entry.square, verbose: true }).length === 0) continue;
+      const xz = squareToWorldXZ(entry.square);
+      const d = Math.hypot(xz.x, xz.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestSq = entry.square;
+      }
+    }
+    return bestSq;
+  }
+
+  _getPresetPose(presetId) {
+    const arena = this._getArenaLayoutOffsets();
+    const compact = (this.container.clientWidth || window.innerWidth) <= 1024;
+    const bx = arena.boardX;
+    const by = arena.boardY;
+
+    if (presetId === 2) {
+      // Top-Down Tactical (~83 deg overhead pitch)
+      return compact
+        ? {
+            pos: new THREE.Vector3(bx, 8.85, 1.05),
+            target: new THREE.Vector3(bx, by + 0.15, -0.05),
+          }
+        : {
+            pos: new THREE.Vector3(-0.22, 8.15, 0.98),
+            target: new THREE.Vector3(-0.22, by, -0.04),
+          };
+    }
+
+    if (presetId === 3) {
+      // Behind-the-Piece / First-Person Aim angle aligned behind active piece's forward direction
+      const sq = this._resolveFocusSquare();
+      const sqXZ = squareToWorldXZ(sq);
+      const localPt = new THREE.Vector3(sqXZ.x, 0, sqXZ.z);
+      const turn = this.chess.turn();
+      const fwdDir = new THREE.Vector3(0, 0, turn === 'w' ? -1 : 1);
+      if (this.boardFlipped) {
+        localPt.applyAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+        fwdDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+      }
+      const wx = bx + localPt.x * arena.boardScale;
+      const wz = localPt.z * arena.boardScale;
+      const targetOffsetX = compact ? 0.0 : 0.42;
+      return {
+        pos: new THREE.Vector3(
+          wx + targetOffsetX * 0.65 - fwdDir.x * 2.28,
+          by + 1.28,
+          wz - fwdDir.z * 2.28
+        ),
+        target: new THREE.Vector3(
+          wx + targetOffsetX + fwdDir.x * 2.35,
+          by + 0.34,
+          wz + fwdDir.z * 2.35
+        ),
+      };
+    }
+
+    if (presetId === 4) {
+      // Broadcast Side View: White throws left -> right cleanly in frame
+      return compact
+        ? {
+            pos: new THREE.Vector3(bx + 7.45, 2.55, 0.0),
+            target: new THREE.Vector3(bx, by + 0.35, 0.0),
+          }
+        : {
+            pos: new THREE.Vector3(bx + 7.15, 2.28, 0.05),
+            target: new THREE.Vector3(bx, by + 0.48, -1.35),
+          };
+    }
+
+    if (presetId === 5) {
+      // Dynamic Action / Follow Ready Pose
+      return compact
+        ? {
+            pos: new THREE.Vector3(bx, 4.15, 7.65),
+            target: new THREE.Vector3(bx, 0.1, -0.2),
+          }
+        : {
+            pos: new THREE.Vector3(0.16, 3.25, 6.75),
+            target: new THREE.Vector3(-0.25, 0.22, -0.28),
+          };
+    }
+
+    // Preset 1: Classic 3/4 Slingshot View (Default)
+    return {
+      pos: arena.camPos.clone(),
+      target: arena.lookAt.clone(),
+    };
+  }
+
+  _tweenToPresetPose(presetId, { duration = 0.85 } = {}) {
+    if (!this.controls || !this.arenaActive) return;
+    if (this.camTween) {
+      this.camTween.kill();
+      this.camTween = null;
+    }
+
+    const { pos, target } = this._getPresetPose(presetId);
+    const tweenDur = this.reducedMotion ? 0.16 : duration;
+
+    this.camTween = gsap.timeline({
+      onUpdate: () => this.controls.update(),
+      onComplete: () => {
+        this.camTween = null;
+      },
+    });
+    this.camTween
+      .to(this.camera.position, {
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        duration: tweenDur,
+        ease: 'power3.inOut',
+      }, 0)
+      .to(this.controls.target, {
+        x: target.x,
+        y: target.y,
+        z: target.z,
+        duration: tweenDur,
+        ease: 'power3.inOut',
+      }, 0);
+  }
+
+  setCameraPreset(presetId) {
+    const id = Math.max(1, Math.min(5, Number(presetId) || 1));
+    this.cameraPreset = id;
+    clearTimeout(this.impactHoldTimer);
+    if (this.arenaActive) {
+      this.controls.enabled = !this.isDragging;
+      this._tweenToPresetPose(id, { duration: 0.85 });
+    }
+    this.callbacks.onCameraPresetChange?.(id);
+    this._emitHUD();
+  }
+
+  resetCamera() {
+    if (!this.arenaActive) return;
+    clearTimeout(this.impactHoldTimer);
+    this.cameraState = CAMERA_STATES.AIM_READY;
+    this.controls.enabled = true;
+    this._tweenToPresetPose(this.cameraPreset, { duration: 0.78 });
+    this.callbacks.onCameraStateChange?.(this.cameraState);
+  }
+
+  _getHeroDefaultPose() {
+    const w = this.container.clientWidth || window.innerWidth;
+    const compact = w <= 1024;
+    return compact
+      ? {
+          pos: new THREE.Vector3(3.4, 5.15, 9.4),
+          target: new THREE.Vector3(0, 0.12, 0),
+          boardScale: 0.72,
+          viewOffsetXFrac: 0,
+          viewOffsetYFrac: 0.08,
+        }
+      : {
+          pos: new THREE.Vector3(5.05, 4.35, 8.35),
+          target: new THREE.Vector3(0, 0.12, 0),
+          boardScale: 0.84,
+          // Negative offset shifts optical center into the Right ~58% Hero column!
+          viewOffsetXFrac: -0.2,
+          viewOffsetYFrac: 0,
+        };
+  }
+
+  _applyCameraViewOffset(xFrac = 0, yFrac = 0, force = false) {
+    if (!this.camera) return;
+    if (
+      !force &&
+      Math.abs(xFrac - this.appliedOffsetXFrac) < 1e-4 &&
+      Math.abs(yFrac - this.appliedOffsetYFrac) < 1e-4
+    ) {
+      return;
+    }
+    this.appliedOffsetXFrac = xFrac;
+    this.appliedOffsetYFrac = yFrac;
+    const w = Math.max(this.container.clientWidth || window.innerWidth, 1);
+    const h = Math.max(this.container.clientHeight || window.innerHeight, 1);
+    if (Math.abs(xFrac) < 1e-4 && Math.abs(yFrac) < 1e-4) {
+      this.camera.clearViewOffset();
+    } else {
+      this.camera.setViewOffset(w, h, xFrac * w, yFrac * h, w, h);
+    }
+  }
+
+  _applyControlsProfile(mode) {
+    if (!this.controls) return;
+    if (mode === 'hero') {
+      this.controls.minDistance = 4.2;
+      this.controls.maxDistance = 14.5;
+      this.controls.minPolarAngle = 0.14;
+      this.controls.maxPolarAngle = Math.PI * 0.47;
+      this.controls.dampingFactor = 0.075;
+      this.controls.autoRotateSpeed = 0.65;
+    } else {
+      this.controls.minDistance = 2.6;
+      this.controls.maxDistance = 13.5;
+      this.controls.minPolarAngle = 0.08;
+      this.controls.maxPolarAngle = Math.PI * 0.485;
+      this.controls.dampingFactor = 0.08;
+      this.controls.autoRotate = false;
+    }
+  }
+
+  _scheduleHeroAutoRotateResume(delayMs = 3000) {
+    clearTimeout(this.heroIdleTimer);
+    if (this.reducedMotion || this.scrollProgress > this.heroThreshold || this.arenaActive) return;
+    this.heroIdleTimer = setTimeout(() => {
+      if (
+        !this.disposed &&
+        this.controls &&
+        this.controls.enabled &&
+        !this.heroUserDragging &&
+        !this.arenaActive &&
+        this.scrollProgress <= this.heroThreshold &&
+        !this.reducedMotion
+      ) {
+        this.controls.autoRotate = true;
+      }
+    }, delayMs);
+  }
+
+  _pauseHeroAutoRotateAndScheduleResume(delayMs = 3000) {
+    if (this.controls) this.controls.autoRotate = false;
+    this._scheduleHeroAutoRotateResume(delayMs);
+  }
+
+  setReducedMotion(val) {
+    this.reducedMotion = Boolean(val);
+    if (this.reducedMotion && this.controls) {
+      this.controls.autoRotate = false;
+      clearTimeout(this.heroIdleTimer);
+    } else if (!this.arenaActive && this.scrollProgress <= this.heroThreshold) {
+      this._scheduleHeroAutoRotateResume(1200);
+    }
+  }
+
+  resetHeroView() {
+    if (!this.controls || this.arenaActive || this.scrollProgress > this.heroThreshold) return;
+    this._pauseHeroAutoRotateAndScheduleResume(3000);
+    if (this.camTween) {
+      this.camTween.kill();
+      this.camTween = null;
+    }
+    const def = this._getHeroDefaultPose();
+    const dur = this.reducedMotion ? 0.16 : 0.82;
+    this.camTween = gsap.timeline({
+      onUpdate: () => this.controls.update(),
+      onComplete: () => {
+        this.camTween = null;
+      },
+    });
+    this.camTween
+      .to(
+        this.camera.position,
+        {
+          x: def.pos.x,
+          y: def.pos.y,
+          z: def.pos.z,
+          duration: dur,
+          ease: 'power3.inOut',
+        },
+        0
+      )
+      .to(
+        this.controls.target,
+        {
+          x: def.target.x,
+          y: def.target.y,
+          z: def.target.z,
+          duration: dur,
+          ease: 'power3.inOut',
+        },
+        0
+      );
+  }
+
+  zoomView(factor = 0.85) {
+    if (!this.controls) return;
+    const inHero = !this.arenaActive && this.scrollProgress <= this.heroThreshold;
+    if (!this.arenaActive && !inHero) return;
+    if (inHero) this._pauseHeroAutoRotateAndScheduleResume(3000);
+
+    if (this.camTween) {
+      this.camTween.kill();
+      this.camTween = null;
+    }
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const nextDist = THREE.MathUtils.clamp(
+      offset.length() * factor,
+      this.controls.minDistance,
+      this.controls.maxDistance
+    );
+    offset.setLength(nextDist);
+    const destPos = this.controls.target.clone().add(offset);
+
+    this.camTween = gsap.to(this.camera.position, {
+      x: destPos.x,
+      y: destPos.y,
+      z: destPos.z,
+      duration: this.reducedMotion ? 0.12 : 0.35,
+      ease: 'power2.out',
+      onUpdate: () => this.controls.update(),
+      onComplete: () => {
+        this.camTween = null;
+      },
+    });
+  }
+
+  _computeCapturesAndAdvantage() {
+    const startCounts = { p: 8, n: 2, b: 2, r: 2, q: 1, k: 1 };
+    const current = {
+      w: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 },
+      b: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 },
+    };
+    const grid = this.chess.board();
+    for (let r = 0; r < 8; r += 1) {
+      for (let f = 0; f < 8; f += 1) {
+        const cell = grid[r][f];
+        if (cell) current[cell.color][cell.type] += 1;
+      }
+    }
+
+    const order = ['q', 'r', 'b', 'n', 'p'];
+    const capturedByWhite = [];
+    const capturedByBlack = [];
+    let whiteMat = 0;
+    let blackMat = 0;
+
+    for (const t of order) {
+      const lostBlack = Math.max(0, startCounts[t] - current.b[t]);
+      for (let i = 0; i < lostBlack; i += 1) capturedByWhite.push(t);
+      const lostWhite = Math.max(0, startCounts[t] - current.w[t]);
+      for (let i = 0; i < lostWhite; i += 1) capturedByBlack.push(t);
+      whiteMat += current.w[t] * PIECE_VALUES[t];
+      blackMat += current.b[t] * PIECE_VALUES[t];
+    }
+
+    return {
+      capturedByWhite,
+      capturedByBlack,
+      materialAdvantage: whiteMat - blackMat,
+    };
+  }
+
+  _emitHUD() {
+    const hist = this.chess.history({ verbose: true });
+    let status = 'In Play';
+    if (this.chess.isCheckmate()) status = 'CHECKMATE';
+    else if (this.chess.isStalemate()) status = 'STALEMATE';
+    else if (this.chess.isDraw()) status = 'DRAW';
+    else if (this.chess.inCheck()) status = 'CHECK!';
+
+    const caps = this._computeCapturesAndAdvantage();
+
+    this.callbacks.onMatchUpdate?.({
+      turn: this.chess.turn(),
+      status,
+      inCheck: this.chess.inCheck(),
+      gameOver: this.chess.isGameOver(),
+      history: hist.map((m) => m.san),
+      gameMode: this.gameMode,
+      botDifficulty: this.botDifficulty,
+      botThinking: this.botThinking,
+      aiEngineLabel: this.aiEngineLabel,
+      cameraPreset: this.cameraPreset,
+      strictMode: this.strictMode,
+      autoFlip: this.autoFlip,
+      boardFlipped: this.boardFlipped,
+      ...caps,
+    });
+  }
+
+  setScrollProgress(progress) {
+    const p = THREE.MathUtils.clamp(progress, 0, 1);
+    this.scrollProgress = p;
+    const nowArena = p >= 0.92;
+    const nowHero = p <= this.heroThreshold;
+
+    if (nowHero !== this.heroModeActive) {
+      this.heroModeActive = nowHero;
+      if (nowHero) {
+        clearTimeout(this.heroIdleTimer);
+        this._applyControlsProfile('hero');
+        this.controls.enabled = true;
+        // Clear any leftover damping momentum before handing back to Hero OrbitControls
+        this.controls.enableDamping = false;
+        this.controls.update();
+        this.controls.enableDamping = true;
+        if (this.renderer?.domElement) this.renderer.domElement.style.cursor = 'grab';
+        this._scheduleHeroAutoRotateResume(1400);
+      } else {
+        // Freeze Hero departure pose cleanly and disable Hero OrbitControls for ScrollTrigger flip!
+        clearTimeout(this.heroIdleTimer);
+        if (this.camTween) {
+          this.camTween.kill();
+          this.camTween = null;
+        }
+        this.heroUserDragging = false;
+        this.controls.autoRotate = false;
+        this.controls.enabled = false;
+        if (this.renderer?.domElement && !nowArena) {
+          this.renderer.domElement.style.cursor = 'default';
+        }
+      }
+    }
+
+    if (nowArena !== this.arenaActive) {
+      this.arenaActive = nowArena;
+      if (nowArena) {
+        this.cameraState = CAMERA_STATES.AIM_READY;
+        const arena = this._getArenaLayoutOffsets();
+        this._applyControlsProfile('arena');
+        this._applyCameraViewOffset(0, 0);
+        this.controls.target.copy(arena.lookAt);
+        this.controls.enabled = true;
+        this.controls.update();
+        if (this.cameraPreset !== 1) {
+          this._tweenToPresetPose(this.cameraPreset, { duration: 0.72 });
+        }
+        if (this.gameMode === 'ai' && this.chess.turn() === 'b' && !this.flightState) {
+          this._scheduleAIMove();
+        }
+      } else {
+        this.cameraState = nowHero ? CAMERA_STATES.HERO_IDLE : CAMERA_STATES.SCROLL_MORPH;
+        this.isDragging = false;
+        if (this.camTween && !nowHero) {
+          this.camTween.kill();
+          this.camTween = null;
+        }
+        clearTimeout(this.impactHoldTimer);
+        if (!nowHero) {
+          this.controls.enabled = false;
+          if (this.renderer?.domElement) this.renderer.domElement.style.cursor = 'default';
+        }
+        this._cancelAITurn();
+        this._clearHover();
+        this._clearAimVisuals();
+      }
+      this.callbacks.onArenaActiveChange?.(nowArena);
+      this.callbacks.onCameraStateChange?.(this.cameraState);
+    } else if (!nowArena) {
+      this.cameraState = nowHero ? CAMERA_STATES.HERO_IDLE : CAMERA_STATES.SCROLL_MORPH;
+      this.callbacks.onCameraStateChange?.(this.cameraState);
+    }
+  }
+
+  _getArenaLayoutOffsets() {
+    const w = this.container.clientWidth || window.innerWidth;
+    if (w <= 1024) {
+      return {
+        boardX: 0,
+        boardY: 0.35,
+        boardScale: 0.84,
+        camPos: new THREE.Vector3(0.0, 5.2, 8.8),
+        lookAt: new THREE.Vector3(0.0, -0.1, -0.15),
+      };
+    }
+    return {
+      boardX: -1.42,
+      boardY: -0.28,
+      boardScale: 0.98,
+      camPos: new THREE.Vector3(0.32, 4.35, 7.65),
+      lookAt: new THREE.Vector3(-0.18, 0.12, -0.2),
+    };
+  }
+
+  getChoreographyEndpoints() {
+    const arena = this._getArenaLayoutOffsets();
+    const heroDef = this._getHeroDefaultPose();
+    return {
+      hero: {
+        boardX: 0,
+        boardY: -0.06,
+        boardZ: 0,
+        rotX: 0,
+        rotY: 0,
+        rotZ: 0,
+        boardScale: heroDef.boardScale,
+        camX: heroDef.pos.x,
+        camY: heroDef.pos.y,
+        camZ: heroDef.pos.z,
+        lookX: heroDef.target.x,
+        lookY: heroDef.target.y,
+        lookZ: heroDef.target.z,
+        viewOffsetXFrac: heroDef.viewOffsetXFrac,
+        viewOffsetYFrac: heroDef.viewOffsetYFrac,
+        keyIntensity: 2.65,
+        rimIntensity: 2.25,
+      },
+      arena: {
+        boardX: arena.boardX,
+        boardY: arena.boardY,
+        boardZ: 0,
+        rotX: 0,
+        rotY: Math.PI * 2,
+        rotZ: 0,
+        boardScale: arena.boardScale,
+        camX: arena.camPos.x,
+        camY: arena.camPos.y,
+        camZ: arena.camPos.z,
+        lookX: arena.lookAt.x,
+        lookY: arena.lookAt.y,
+        lookZ: arena.lookAt.z,
+        viewOffsetXFrac: 0,
+        viewOffsetYFrac: 0,
+        keyIntensity: 2.85,
+        rimIntensity: 2.45,
+      },
+    };
+  }
+
+  _updateBoardTransformFromScroll(dt) {
+    const p = this.scrollProgress;
+    const arena = this._getArenaLayoutOffsets();
+
+    if (p <= this.heroThreshold) {
+      // Hero 360 Showcase: board sits upright at center, framed on Right via viewOffset
+      const heroDef = this._getHeroDefaultPose();
+      this._applyCameraViewOffset(heroDef.viewOffsetXFrac, heroDef.viewOffsetYFrac);
+
+      const idleBreath =
+        this.reducedMotion || this.heroUserDragging
+          ? 0
+          : Math.sin(this.elapsedTime * 1.35) * 0.04;
+
+      this.boardStageGroup.position.set(0, -0.06 + idleBreath, 0);
+      this.boardStageGroup.rotation.set(0, 0, 0);
+      this.boardStageGroup.scale.setScalar(heroDef.boardScale);
+
+      this.keyLight.intensity = 2.65;
+      this.rimLight.intensity = 2.25;
+
+      if (this.controls.enabled) {
+        this.controls.update();
+      }
+      this.heroDeparturePos.copy(this.camera.position);
+      this.heroDepartureTarget.copy(this.controls.target);
+      return;
+    }
+
+    if (p < 0.92) {
+      // Smooth ScrollTrigger 3D Flip + Right->Left Glide + Spherical camera handoff
+      this._applyCameraViewOffset(this.choreo.viewOffsetXFrac, this.choreo.viewOffsetYFrac);
+
+      this.boardStageGroup.position.set(this.choreo.boardX, this.choreo.boardY, this.choreo.boardZ);
+      this.boardStageGroup.rotation.set(this.choreo.rotX, this.choreo.rotY, this.choreo.rotZ);
+      this.boardStageGroup.scale.setScalar(this.choreo.boardScale);
+
+      this.keyLight.intensity = this.choreo.keyIntensity;
+      this.rimLight.intensity = this.choreo.rimIntensity;
+
+      const departBlend = THREE.MathUtils.smoothstep(p, this.heroThreshold, 0.28);
+      const endTarget = new THREE.Vector3(this.choreo.lookX, this.choreo.lookY, this.choreo.lookZ);
+      const endCam = new THREE.Vector3(this.choreo.camX, this.choreo.camY, this.choreo.camZ);
+
+      // Blend from Hero 360 orbited departure at the start AND from any Arena preset at the end
+      const arenaExitBlend = THREE.MathUtils.smoothstep(p, 0.72, 0.92);
+      endTarget.lerp(this.arenaDepartureTarget, arenaExitBlend);
+      endCam.lerp(this.arenaDeparturePos, arenaExitBlend);
+
+      const curTarget = this.cameraCurrLook.lerpVectors(
+        this.heroDepartureTarget,
+        endTarget,
+        departBlend
+      );
+
+      // Spherical shortest-arc orbit handoff so camera never cuts across pieces from back angles!
+      const offA = this.heroDeparturePos.clone().sub(this.heroDepartureTarget);
+      const offB = endCam.clone().sub(endTarget);
+      const sphA = new THREE.Spherical().setFromVector3(offA);
+      const sphB = new THREE.Spherical().setFromVector3(offB);
+      let dTheta = sphB.theta - sphA.theta;
+      while (dTheta > Math.PI) dTheta -= Math.PI * 2;
+      while (dTheta < -Math.PI) dTheta += Math.PI * 2;
+      const sphCur = new THREE.Spherical(
+        THREE.MathUtils.lerp(sphA.radius, sphB.radius, departBlend),
+        THREE.MathUtils.lerp(sphA.phi, sphB.phi, departBlend),
+        sphA.theta + dTheta * departBlend
+      );
+
+      this.camera.position.copy(curTarget).add(new THREE.Vector3().setFromSpherical(sphCur));
+      this.controls.target.copy(curTarget);
+      this.camera.lookAt(curTarget);
+      return;
+    }
+
+    this._applyCameraViewOffset(0, 0);
+    this.boardStageGroup.position.set(arena.boardX, arena.boardY, 0);
+    this.boardStageGroup.rotation.set(0, 0, 0);
+    this.boardStageGroup.scale.setScalar(arena.boardScale);
+
+    // Preset 5 (Dynamic Follow View) tracks flight & holds capture impact
+    const followActive =
+      this.cameraPreset === 5 &&
+      ((this.cameraState === CAMERA_STATES.FOLLOW_FLIGHT && this.flightState) ||
+        this.cameraState === CAMERA_STATES.CAPTURE_IMPACT);
+
+    if (followActive && this.flightState) {
+      this.controls.enabled = false;
+      const mPos = this.flightState.entry.mesh.position.clone().applyMatrix4(
+        this.boardRotatorGroup.matrixWorld
+      );
+      const pose5 = this._getPresetPose(5);
+      this.cameraGoalPos.set(
+        pose5.pos.x + (mPos.x - arena.boardX) * 0.34,
+        pose5.pos.y + Math.max(-0.2, mPos.y * 0.45) - (this.cameraState === CAMERA_STATES.CAPTURE_IMPACT ? 0.35 : 0),
+        pose5.pos.z + mPos.z * 0.25 - (this.cameraState === CAMERA_STATES.CAPTURE_IMPACT ? 0.45 : 0)
+      );
+      this.cameraGoalLook.set(
+        pose5.target.x + (mPos.x - arena.boardX) * 0.45,
+        Math.max(0.15, mPos.y * 0.45),
+        mPos.z * 0.45
+      );
+      const camSmooth = 1 - Math.exp(-dt * 6.5);
+      this.camera.position.lerp(this.cameraGoalPos, camSmooth);
+      this.controls.target.lerp(this.cameraGoalLook, camSmooth);
+      this.controls.update();
+    } else if (this.controls.enabled || this.camTween) {
+      this.controls.update();
+    }
+    this.arenaDeparturePos.copy(this.camera.position);
+    this.arenaDepartureTarget.copy(this.controls.target);
+  }
+
+  _updateFlight(dt) {
+    const fs = this.flightState;
+    if (!fs) return;
+
+    fs.elapsed = Math.min(fs.elapsed + dt, fs.duration);
+    const elapsed = fs.elapsed;
+    const t = elapsed / fs.duration;
+
+    // Exact projectile kinematics matching dotted trajectory preview: p0 + v0*t + 0.5*g*t^2
+    const x = fs.startPos.x + fs.vx * elapsed;
+    const y = Math.max(
+      BOARD_SURFACE_Y,
+      fs.startPos.y + fs.vy * elapsed + 0.5 * GRAVITY_Y * elapsed * elapsed
+    );
+    const z = fs.startPos.z + fs.vz * elapsed;
+    fs.entry.mesh.position.set(x, y, z);
+
+    // Subtle athletic flight tilt
+    const cfg = PIECE_PHYSICS_CONFIG[fs.entry.type] || PIECE_PHYSICS_CONFIG.p;
+    const forwardDirX = fs.destPos.x - fs.startPos.x;
+    const forwardDirZ = fs.destPos.z - fs.startPos.z;
+    const len = Math.max(Math.hypot(forwardDirX, forwardDirZ), 0.001);
+    const envTilt = Math.sin(t * Math.PI);
+    fs.entry.mesh.rotation.x = (-forwardDirZ / len) * 0.14 * cfg.spinRate * 0.25 * envTilt;
+    fs.entry.mesh.rotation.z = (forwardDirX / len) * 0.14 * cfg.spinRate * 0.25 * envTilt;
+
+    // Trigger capture physics right as thrown piece enters target square (~86% arc)
+    if (fs.isLegal && !fs.captureTriggered && t >= 0.85) {
+      const m = fs.matchedMoves[0];
+      if (m && (m.flags.includes('c') || m.flags.includes('e'))) {
+        let capSq = m.to;
+        if (m.flags.includes('e')) {
+          capSq = `${m.to[0]}${m.from[1]}`;
+        }
+        const victim = this.pieceMeshesBySquare.get(capSq);
+        if (victim) {
+          this._triggerCaptureKnockback(victim, { x: forwardDirX, z: forwardDirZ });
+        }
+        fs.captureTriggered = true;
+      }
+    }
+
+    if (t >= 1) {
+      this._finalizeFlightLanding(fs);
+    }
+  }
+
+  _updateRapierKnockbacks(dt) {
+    if (!this.rapierWorld || this.knockbackBodies.length === 0) return;
+
+    this.physicsAccumulator = Math.min(this.physicsAccumulator + dt, 0.06);
+    while (this.physicsAccumulator >= 1 / 60) {
+      this.rapierWorld.step();
+      this.physicsAccumulator -= 1 / 60;
+    }
+
+    for (let i = this.knockbackBodies.length - 1; i >= 0; i -= 1) {
+      const kb = this.knockbackBodies[i];
+      kb.life += dt;
+      const pos = kb.body.translation();
+      const rot = kb.body.rotation();
+      kb.mesh.position.set(pos.x, pos.y, pos.z);
+      kb.mesh.quaternion.set(rot.x, rot.y, rot.z, rot.w);
+
+      if (kb.life >= kb.maxLife || pos.y < -4.5) {
+        this.knockbackGroup.remove(kb.mesh);
+        this.rapierWorld.removeRigidBody(kb.body);
+        this.knockbackBodies.splice(i, 1);
+      }
+    }
+  }
+
+  _updateParticles(dt) {
+    for (let i = this.particles.length - 1; i >= 0; i -= 1) {
+      const pt = this.particles[i];
+      pt.life += dt;
+      if (pt.life >= pt.maxLife) {
+        this.particlesGroup.remove(pt.mesh);
+        pt.mesh.material.dispose();
+        this.particles.splice(i, 1);
+        continue;
+      }
+      pt.vel.y += GRAVITY_Y * 0.4 * dt;
+      pt.mesh.position.addScaledVector(pt.vel, dt);
+      pt.mesh.rotation.x += dt * 7;
+      pt.mesh.rotation.y += dt * 6;
+      const t = pt.life / pt.maxLife;
+      pt.mesh.material.opacity = 1 - t;
+      pt.mesh.scale.setScalar(1 - t * 0.55);
+    }
+  }
+
+  _startLoop() {
+    const tick = (now) => {
+      if (this.disposed) return;
+      this.rafId = requestAnimationFrame(tick);
+
+      const rawDt = (now - this.lastFrameTime) / 1000;
+      this.lastFrameTime = now;
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+      this.elapsedTime += dt;
+
+      if (this.checkKingRing.visible) {
+        const pulse = 0.5 + 0.35 * Math.sin(this.elapsedTime * 5.2);
+        this.checkKingRing.children.forEach((c) => {
+          c.material.opacity = pulse;
+        });
+      }
+
+      this._updateBoardTransformFromScroll(dt);
+      this._updateFlight(dt);
+      this._updateRapierKnockbacks(dt);
+      this._updateParticles(dt);
+
+      // Zero-sum camera shake offset around render so OrbitControls / GSAP poses never drift
+      let shakeX = 0;
+      let shakeY = 0;
+      if (this.shakeTrauma > 0.001 && !this.reducedMotion) {
+        const mag = this.shakeTrauma * this.shakeTrauma * 0.14;
+        shakeX = (Math.random() - 0.5) * mag;
+        shakeY = (Math.random() - 0.5) * mag;
+        this.camera.position.x += shakeX;
+        this.camera.position.y += shakeY;
+        this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.1);
+      }
+      this.renderer.render(this.scene, this.camera);
+      if (shakeX !== 0 || shakeY !== 0) {
+        this.camera.position.x -= shakeX;
+        this.camera.position.y -= shakeY;
+      }
+    };
+
+    this.lastFrameTime = performance.now();
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  dispose() {
+    this.disposed = true;
+    clearTimeout(this.impactHoldTimer);
+    clearTimeout(this.heroIdleTimer);
+    if (this.camTween) this.camTween.kill();
+    this._cancelAITurn();
+    this.botEngine?.dispose();
+    if (this.rafId) cancelAnimationFrame(this.rafId);
+
+    this.controls?.dispose();
+    window.removeEventListener('resize', this._onResize);
+    window.removeEventListener('pointermove', this._onPointerMove);
+    this.renderer?.domElement?.removeEventListener('pointerdown', this._onPointerDown, { capture: true });
+    this.renderer?.domElement?.removeEventListener('wheel', this._onWheelCapture, { capture: true });
+    window.removeEventListener('pointerup', this._onPointerUp);
+    window.removeEventListener('pointercancel', this._onPointerUp);
+
+    this.envRT?.dispose();
+    this.renderer?.dispose();
+    if (this.renderer?.domElement?.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

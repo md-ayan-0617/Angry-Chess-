@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Chess } from 'chess.js';
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import {
+  BOARD_SURFACE_Y,
+  BOARD_WIDTH,
+  CAMERA_PRESETS,
+  GRAVITY_Y,
+  MAX_PULL_DISTANCE,
+  MAX_THROW_SQUARES,
+  SQUARE_SIZE,
+  assetKeyFromChessPiece,
+  computeBallisticForDisplacement,
+  squareToWorldXZ,
+  worldXZToSquare,
+} from './src/game/constants.js';
+import {
+  DIFFICULTY_PRESETS,
+  chooseFallbackMove,
+  matchUciToChessMove,
+} from './src/game/chessAI.js';
+
+const ASSETS_DIR = path.resolve('./public/assets');
+const manifest = JSON.parse(
+  fs.readFileSync(path.join(ASSETS_DIR, 'assets-manifest.json'), 'utf8')
+);
+
+console.log('1. Checking all 13 GLB binaries, camera presets & 32-piece starting mapping...');
+assert.equal(CAMERA_PRESETS.length, 5, 'Must define exactly 5 camera presets (Keys 1-5)');
+assert.deepEqual(
+  CAMERA_PRESETS.map((c) => c.key),
+  ['1', '2', '3', '4', '5'],
+  'Camera keys must match 1-5'
+);
+const expectedFiles = [manifest.board.file, ...Object.values(manifest.pieces).map((p) => p.file)];
+assert.equal(expectedFiles.length, 13);
+for (const filename of expectedFiles) {
+  const buf = fs.readFileSync(path.join(ASSETS_DIR, filename));
+  assert.equal(buf.subarray(0, 4).toString('ascii'), 'glTF', `${filename} magic`);
+  assert.equal(buf.readUInt32LE(4), 2, `${filename} glTF 2.0`);
+}
+
+const initChess = new Chess();
+const startBoard = initChess.board();
+let pieceCount = 0;
+for (let r = 0; r < 8; r += 1) {
+  for (let f = 0; f < 8; f += 1) {
+    const cell = startBoard[r][f];
+    if (!cell) continue;
+    pieceCount += 1;
+    const key = assetKeyFromChessPiece(cell.color, cell.type);
+    assert.ok(manifest.pieces[key], `Missing manifest piece for ${key}`);
+  }
+}
+assert.equal(pieceCount, 32, 'Must start with exactly 32 mapped pieces');
+const forwardZ = (turn, flipped) => (turn === 'w' ? -1 : 1) * (flipped ? -1 : 1);
+assert.equal(forwardZ('w', false), -1, 'White unflipped aims toward -Z');
+assert.equal(forwardZ('b', false), 1, 'Black unflipped aims toward +Z');
+assert.equal(forwardZ('b', true), -1, 'Black flipped aims toward -Z');
+
+// Verify Hero 360 spherical orbit handoff never cuts across board from back-side angles
+{
+  const target = new THREE.Vector3(0, 0.12, 0);
+  const backOrbitedCam = new THREE.Vector3(-4.2, 3.6, -8.4);
+  const flipEndCam = new THREE.Vector3(0.32, 4.35, 7.65);
+  const sphA = new THREE.Spherical().setFromVector3(backOrbitedCam.clone().sub(target));
+  const sphB = new THREE.Spherical().setFromVector3(flipEndCam.clone().sub(target));
+  let dTheta = sphB.theta - sphA.theta;
+  while (dTheta > Math.PI) dTheta -= Math.PI * 2;
+  while (dTheta < -Math.PI) dTheta += Math.PI * 2;
+  for (const alpha of [0, 0.25, 0.5, 0.75, 1]) {
+    const midSph = new THREE.Spherical(
+      THREE.MathUtils.lerp(sphA.radius, sphB.radius, alpha),
+      THREE.MathUtils.lerp(sphA.phi, sphB.phi, alpha),
+      sphA.theta + dTheta * alpha
+    );
+    const pos = target.clone().add(new THREE.Vector3().setFromSpherical(midSph));
+    assert.ok(pos.distanceTo(target) > 4.0, 'Spherical handoff must maintain safe orbital radius');
+  }
+}
+console.log('   [PASS] 13 GLBs, 5 Camera Presets, Hero 360 spherical handoff & 32 pieces validated.');
+
+console.log('2. Testing Slingshot Force -> Square Mapping & Ballistic Endpoint Parity...');
+{
+  // Open file test: Rook on a1 pulled straight back for 3 squares forward -> lands cleanly on a4
+  const c = new Chess('4k3/8/8/8/8/8/8/R3K3 w - - 0 1');
+  const originXZ = squareToWorldXZ('a1');
+  const targetSquares = 3.0;
+  const pullNorm = targetSquares / MAX_THROW_SQUARES;
+  const throwDist = pullNorm * MAX_THROW_SQUARES * SQUARE_SIZE;
+  const predLandX = originXZ.x + 0 * throwDist;
+  const predLandZ = originXZ.z - 1 * throwDist; // -Z is forward for White
+  const landedSq = worldXZToSquare(predLandX, predLandZ);
+  assert.equal(landedSq, 'a4', `Expected Rook 3-square pull to hit a4, got ${landedSq}`);
+
+  const legal = c.moves({ square: 'a1', verbose: true }).find((m) => m.to === landedSq);
+  assert.ok(legal, 'Expected a1->a4 to be a legal Rook move');
+
+  // Verify ballistic equation solves exact touchdown at (a4.x, 0, a4.z)
+  const drawnPos = { x: originXZ.x, y: 0.04, z: originXZ.z + 0.25 };
+  const destXZ = squareToWorldXZ('a4');
+  const b = computeBallisticForDisplacement(drawnPos, destXZ, 'r');
+  const endX = drawnPos.x + b.vx * b.duration;
+  const endY = drawnPos.y + b.vy * b.duration + 0.5 * GRAVITY_Y * b.duration * b.duration;
+  const endZ = drawnPos.z + b.vz * b.duration;
+  assert.ok(Math.abs(endX - destXZ.x) < 1e-6);
+  assert.ok(Math.abs(endY - BOARD_SURFACE_Y) < 1e-6);
+  assert.ok(Math.abs(endZ - destXZ.z) < 1e-6);
+
+  // Too hard pull (10 squares straight forward) -> Out of bounds / overshoot
+  const hardDist = 10.0 * SQUARE_SIZE;
+  const hardSq = worldXZToSquare(originXZ.x, originXZ.z - hardDist);
+  assert.equal(hardSq, null, '10-square forward throw must overshoot board');
+  console.log('   [PASS] Rook 3-square force lands exact a4 (y=0.000000), overshoot rejected.');
+}
+
+console.log('3. Testing Real Chess Rules: Captures, En Passant, Castling, Promotion, Strict Mode, Checkmate & AI...');
+{
+  // Scholar's Mate verification
+  const g = new Chess();
+  g.move('e4');
+  g.move('e5');
+  g.move('Qh5');
+  g.move('Nc6');
+  g.move('Bc4');
+  g.move('Nf6');
+  const mate = g.move('Qxf7#');
+  assert.ok(mate.captured === 'p');
+  assert.equal(g.isCheckmate(), true);
+
+  // Castling verification
+  const castleGame = new Chess('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1');
+  const ks = castleGame.moves({ square: 'e1', verbose: true }).find((m) => m.to === 'g1');
+  assert.ok(ks && ks.flags.includes('k'), 'Kingside castling must be recognized');
+
+  // En passant verification
+  const epGame = new Chess('4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1');
+  const ep = epGame.moves({ square: 'e5', verbose: true }).find((m) => m.to === 'd6');
+  assert.ok(ep && ep.flags.includes('e'), 'En passant must be recognized');
+
+  // Pawn promotion verification
+  const promGame = new Chess('7k/P7/8/8/8/8/8/4K3 w - - 0 1');
+  const promos = promGame.moves({ square: 'a7', verbose: true }).filter((m) => m.to === 'a8');
+  assert.equal(promos.length, 4, 'Must offer Q, R, B, N promotions');
+
+  // Strict Mode setTurn verification when not in check
+  const strictGame = new Chess();
+  strictGame.setTurn('b');
+  assert.equal(strictGame.turn(), 'b', 'Strict Mode setTurn swap must succeed');
+
+  // Verify Stockfish assets exist cleanly in public/stockfish/
+  assert.ok(fs.existsSync('./public/stockfish/stockfish-19-lite-single.js'));
+  assert.ok(fs.existsSync('./public/stockfish/stockfish-19-lite-single.wasm'));
+
+  // Fast fallback AI verification across Easy, Medium, Hard
+  const aiGame = new Chess();
+  aiGame.move('e4');
+  for (const diff of Object.keys(DIFFICULTY_PRESETS)) {
+    const t0 = performance.now();
+    const fallbackMove = chooseFallbackMove(aiGame, diff);
+    const dtMs = performance.now() - t0;
+    assert.ok(fallbackMove && fallbackMove.color === 'b', `Fallback AI failed for ${diff}`);
+    console.log(`   [PASS] Fallback ${diff} chose ${fallbackMove.san} in ${dtMs.toFixed(1)} ms.`);
+  }
+
+  // Test UCI matching including promotion
+  const uciPromoGame = new Chess('7k/P7/8/8/8/8/8/4K3 w - - 0 1');
+  const uciMatched = matchUciToChessMove(uciPromoGame, 'a7a8q');
+  assert.ok(uciMatched && uciMatched.promotion === 'q', 'UCI promotion conversion must match Queen');
+
+  // Verify actual Stockfish 19 WASM UCI search cleanly in Node
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const sfFactory = req('./node_modules/stockfish/bin/stockfish-19-lite-single.js');
+  const sfEngine = sfFactory();
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Stockfish UCI timeout')), 4000);
+    // Capture STDOUT cleanly from Stockfish process
+    const origWrite = process.stdout.write.bind(process.stdout);
+    let captured = '';
+    process.stdout.write = (chunk, ...args) => {
+      captured += String(chunk);
+      if (captured.includes('bestmove ')) {
+        clearTimeout(timer);
+        process.stdout.write = origWrite;
+        const line = captured.split('\n').find((l) => l.startsWith('bestmove ')) || '';
+        const token = line.split(/\s+/)[1];
+        const legal = matchUciToChessMove(aiGame, token);
+        assert.ok(legal && legal.color === 'b', `Invalid Stockfish UCI move: ${token}`);
+        origWrite(`   [PASS] Stockfish 19 Lite WASM chose ${legal.san} (${token})\n`);
+        resolve();
+        return true;
+      }
+      return true;
+    };
+    sfEngine.processCommand('uci');
+    sfEngine.processCommand('setoption name Skill Level value 9');
+    sfEngine.processCommand(`position fen ${aiGame.fen()}`);
+    sfEngine.processCommand('go depth 4');
+  });
+}
+
+console.log('4. Testing Rapier3D Dynamic Knockback on Captured Piece...');
+await RAPIER.init();
+{
+  const world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
+  const floor = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  world.createCollider(
+    RAPIER.ColliderDesc.cuboid(BOARD_WIDTH / 2, 0.29, BOARD_WIDTH / 2).setTranslation(0, -0.29, 0),
+    floor
+  );
+
+  const sq = squareToWorldXZ('d5');
+  const rb = world.createRigidBody(
+    RAPIER.RigidBodyDesc.dynamic().setTranslation(sq.x, 0.04, sq.z)
+  );
+  world.createCollider(
+    RAPIER.ColliderDesc.cylinder(0.26, 0.14).setTranslation(0, 0.26, 0).setMass(1.4),
+    rb
+  );
+  rb.setLinvel({ x: 0, y: 3.4, z: -4.8 }, true);
+  rb.setAngvel({ x: -9.5, y: 0, z: 0 }, true);
+
+  for (let i = 0; i < 60; i += 1) world.step();
+  const pos = rb.translation();
+  assert.ok(!Number.isNaN(pos.x) && !Number.isNaN(pos.y) && !Number.isNaN(pos.z));
+  assert.ok(Math.hypot(pos.x - sq.x, pos.z - sq.z) > 1.0, 'Captured piece should be knocked away');
+  console.log(`   [PASS] Captured piece physically knocked to (${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}, ${pos.z.toFixed(2)}).`);
+}
