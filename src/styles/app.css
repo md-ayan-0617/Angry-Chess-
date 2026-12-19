@@ -929,6 +929,157 @@ button {
   background: rgba(84, 42, 20, 0.4);
 }
 
+.telemetry-box.status-rage {
+  border-color: rgba(255, 92, 42, 0.8);
+  background: rgba(112, 26, 12, 0.55);
+}
+
+/* TOTAL ANGRY Rage Mode Controls */
+.analytics-panel.angry-mode {
+  border-color: rgba(255, 96, 48, 0.52);
+  box-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.72),
+    0 0 32px rgba(255, 72, 24, 0.16);
+}
+
+.angry-toggle-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.total-angry-btn {
+  width: 100%;
+  padding: 10px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 102, 46, 0.38);
+  background: linear-gradient(135deg, rgba(64, 22, 14, 0.82), rgba(28, 14, 10, 0.9));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #ffb888;
+  transition: all 0.22s ease;
+}
+
+.total-angry-btn:hover {
+  border-color: rgba(255, 122, 64, 0.78);
+  box-shadow: 0 6px 22px rgba(255, 82, 32, 0.24);
+}
+
+.total-angry-btn.active {
+  background: linear-gradient(135deg, #c93416 0%, #ea581c 58%, #f58a2c 100%);
+  border-color: #ffd09b;
+  color: #fff8ef;
+  box-shadow:
+    0 0 24px rgba(255, 84, 34, 0.52),
+    inset 0 1px 0 rgba(255, 240, 210, 0.55);
+}
+
+.angry-btn-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.angry-flame-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff6b35;
+  box-shadow: 0 0 10px #ff5a1f;
+}
+
+.total-angry-btn.active .angry-flame-dot {
+  background: #fff3d6;
+  box-shadow: 0 0 12px #ffffff;
+}
+
+.angry-state-pill {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(11, 9, 8, 0.45);
+  border: 1px solid rgba(255, 210, 175, 0.28);
+}
+
+.total-angry-paused-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(130, 30, 14, 0.55);
+  border: 1px solid rgba(255, 118, 66, 0.5);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #ffd7c2;
+}
+
+.reset-chaos-btn {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 108, 48, 0.25);
+  border: 1px solid rgba(255, 152, 102, 0.58);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #fff2e8;
+  transition: background-color 0.18s ease;
+}
+
+.reset-chaos-btn:hover {
+  background: rgba(255, 108, 48, 0.5);
+}
+
+.turn-crest.rage {
+  background: radial-gradient(circle at 35% 30%, #ff823d, #7a140a);
+  color: #fff5e6;
+  border-color: #ffad66;
+  box-shadow: 0 0 18px rgba(255, 92, 42, 0.48);
+}
+
+.chaos-stats-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.chaos-stat-box {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(42, 18, 12, 0.72);
+  border: 1px solid rgba(255, 98, 48, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chaos-stat-box strong {
+  font-family: var(--font-display);
+  font-size: 20px;
+  color: #ffb888;
+}
+
+.arena-hint-pill.angry-pill {
+  border-color: rgba(255, 104, 48, 0.65);
+  background: rgba(74, 18, 10, 0.86);
+  color: #ffe0cc;
+}
+
+.pull-feedback-line.status-rage {
+  color: #ff9c6e;
+}
+
 .telemetry-value {
   font-family: var(--font-display);
   font-size: 16px;

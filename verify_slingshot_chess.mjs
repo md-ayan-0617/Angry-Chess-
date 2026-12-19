@@ -230,3 +230,82 @@ await RAPIER.init();
   assert.ok(Math.hypot(pos.x - sq.x, pos.z - sq.z) > 1.0, 'Captured piece should be knocked away');
   console.log(`   [PASS] Captured piece physically knocked to (${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}, ${pos.z.toFixed(2)}).`);
 }
+
+console.log('5. Testing TOTAL ANGRY Sandbox Physics, Multi-Piece Knockdown & Snapshot Restore...');
+{
+  // Snapshot FEN + PGN mid-game & restore parity
+  const g = new Chess();
+  g.move('e4');
+  g.move('e5');
+  g.move('Nf3');
+  const snapFen = g.fen();
+  const snapPgn = g.pgn();
+
+  const restored = new Chess();
+  restored.loadPgn(snapPgn);
+  assert.equal(restored.fen(), snapFen, 'Snapshot PGN must restore exact FEN');
+  assert.deepEqual(restored.history(), ['e4', 'e5', 'Nf3'], 'Snapshot PGN must preserve move log');
+
+  // Rapier3D multi-body collision transfer + kinematic pickup -> dynamic launch test
+  const world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
+  const eq = new RAPIER.EventQueue(true);
+  const floor = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  world.createCollider(
+    RAPIER.ColliderDesc.cuboid(BOARD_WIDTH / 2, 0.29, BOARD_WIDTH / 2).setTranslation(0, -0.29, 0),
+    floor
+  );
+
+  // Target piece standing on e7
+  const e7 = squareToWorldXZ('e7');
+  const targetRb = world.createRigidBody(
+    RAPIER.RigidBodyDesc.dynamic().setTranslation(e7.x, 0, e7.z).setCanSleep(true)
+  );
+  const targetCol = world.createCollider(
+    RAPIER.ColliderDesc.cylinder(0.22, 0.14)
+      .setTranslation(0, 0.22, 0)
+      .setMass(1.05)
+      .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+    targetRb
+  );
+  targetRb.sleep();
+
+  // Launched piece on e2 (kinematic while pulling -> dynamic on launch!)
+  const e2 = squareToWorldXZ('e2');
+  const projRb = world.createRigidBody(
+    RAPIER.RigidBodyDesc.dynamic().setTranslation(e2.x, 0, e2.z)
+  );
+  const projCol = world.createCollider(
+    RAPIER.ColliderDesc.cylinder(0.26, 0.17)
+      .setTranslation(0, 0.26, 0)
+      .setMass(2.65)
+      .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+    projRb
+  );
+
+  // Simulate pickup pause then fiery release straight down e-file
+  projRb.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+  projCol.setSensor(true);
+  projRb.setNextKinematicTranslation({ x: e2.x, y: 0.12, z: e2.z + 0.45 });
+  world.step(eq);
+  projRb.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+  projCol.setSensor(false);
+  projRb.enableCcd(true);
+  projRb.setLinvel({ x: 0, y: 3.1, z: -10.8 }, true);
+
+  let hits = 0;
+  for (let i = 0; i < 120; i += 1) {
+    world.step(eq);
+    eq.drainCollisionEvents((h1, h2, started) => {
+      if (started && ((h1 === targetCol.handle && h2 === projCol.handle) || (h2 === targetCol.handle && h1 === projCol.handle))) {
+        hits += 1;
+      }
+    });
+  }
+
+  const tp = targetRb.translation();
+  const tq = targetRb.rotation();
+  const upY = 1 - 2 * (tq.x * tq.x + tq.z * tq.z);
+  assert.ok(hits > 0, 'TOTAL ANGRY projectile must collide cleanly with target collider');
+  assert.ok(upY < Math.cos((45 * Math.PI) / 180) || tp.y < -0.5, 'Target piece must tip/topple on impact');
+  console.log(`   [PASS] TOTAL ANGRY collision (${hits} events) toppled target to (${tp.x.toFixed(2)}, ${tp.y.toFixed(2)}, ${tp.z.toFixed(2)}), PGN/FEN snapshot exact.`);
+}

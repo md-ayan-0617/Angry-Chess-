@@ -14,8 +14,11 @@ export function AnalyticsPanel({
   match,
   telemetry,
   muted,
+  reducedMotion,
   onSetGameMode,
   onSetBotDifficulty,
+  onToggleTotalAngry,
+  onResetChaos,
   onSetCameraPreset,
   onToggleStrictMode,
   onToggleAutoFlip,
@@ -27,11 +30,14 @@ export function AnalyticsPanel({
   onZoomView,
 }) {
   const panelRef = useRef(null);
+  const angryBtnRef = useRef(null);
   const powerDisplayRef = useRef(null);
   const powerTweenObj = useRef({ val: 0 });
   const historyListRef = useRef(null);
 
   const isWhiteTurn = match.turn === 'w';
+  const isAngry = Boolean(match.isTotalAngry);
+
   const movePairs = useMemo(() => {
     const pairs = [];
     for (let i = 0; i < match.history.length; i += 2) {
@@ -43,6 +49,25 @@ export function AnalyticsPanel({
     }
     return pairs;
   }, [match.history]);
+
+  // Subtle GSAP rage-shake micro-interaction when turning TOTAL ANGRY ON
+  useEffect(() => {
+    if (!isAngry || reducedMotion || !angryBtnRef.current) return undefined;
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        angryBtnRef.current,
+        { x: -4, rotation: -1.6, scale: 1.04 },
+        {
+          x: 0,
+          rotation: 0,
+          scale: 1,
+          duration: 0.42,
+          ease: 'elastic.out(1.2, 0.35)',
+        }
+      );
+    }, angryBtnRef);
+    return () => ctx.revert();
+  }, [isAngry, reducedMotion]);
 
   // Animated numeric tween for Pull Force percentage
   useEffect(() => {
@@ -73,9 +98,11 @@ export function AnalyticsPanel({
       ? 'status-legal'
       : telemetry.status === 'capture'
         ? 'status-capture'
-        : telemetry.status === 'illegal'
-          ? 'status-illegal'
-          : '';
+        : telemetry.status === 'rage'
+          ? 'status-rage'
+          : telemetry.status === 'illegal'
+            ? 'status-illegal'
+            : '';
 
   const advText =
     match.materialAdvantage > 0
@@ -85,6 +112,7 @@ export function AnalyticsPanel({
         : 'Even';
 
   const handleModeSwitch = (mode) => {
+    if (isAngry) return;
     const state = Flip.getState('.mode-seg-btn');
     onSetGameMode(mode);
     requestAnimationFrame(() => {
@@ -95,79 +123,123 @@ export function AnalyticsPanel({
   return (
     <aside
       ref={panelRef}
-      className="analytics-panel"
+      className={`analytics-panel ${isAngry ? 'angry-mode' : ''}`}
       aria-label="Live Chess and Slingshot Telemetry"
     >
-      {/* Current Turn + Match Status Header */}
+      {/* Prominent TOTAL ANGRY Rage Toggle */}
+      <div className="angry-toggle-wrap panel-stagger">
+        <button
+          ref={angryBtnRef}
+          type="button"
+          className={`total-angry-btn ${isAngry ? 'active' : ''}`}
+          onClick={onToggleTotalAngry}
+          aria-pressed={isAngry}
+        >
+          <span className="angry-btn-left">
+            <span className="angry-flame-dot" aria-hidden="true" />
+            <span>TOTAL ANGRY</span>
+          </span>
+          <span className="angry-state-pill">{isAngry ? 'ON — RESTORE' : 'OFF'}</span>
+        </button>
+
+        {isAngry && (
+          <div className="total-angry-paused-banner" role="status">
+            <span>TOTAL ANGRY ACTIVE — MATCH PAUSED</span>
+            <button type="button" className="reset-chaos-btn" onClick={onResetChaos}>
+              RESET CHAOS
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Turn Indicator (shows Paused/Chaos when Total Angry is active) */}
       <div className="turn-header-card panel-stagger">
         <div className="turn-identity">
-          <div className={`turn-crest ${isWhiteTurn ? 'white' : 'black'}`} aria-hidden="true">
-            {isWhiteTurn ? '♔' : '♚'}
+          <div className={`turn-crest ${isAngry ? 'rage' : isWhiteTurn ? 'white' : 'black'}`} aria-hidden="true">
+            {isAngry ? '🔥' : isWhiteTurn ? '♔' : '♚'}
           </div>
           <div>
-            <div className="metric-label">Active Turn</div>
+            <div className="metric-label">{isAngry ? 'Sandbox Physics' : 'Active Turn'}</div>
             <div className="turn-title">
-              {match.gameOver
-                ? 'Game Over'
-                : isWhiteTurn
-                  ? 'White to Move'
-                  : match.gameMode === 'ai'
-                    ? 'Black Bot Turn'
-                    : 'Black to Move'}
+              {isAngry
+                ? 'Free Throw Chaos'
+                : match.gameOver
+                  ? 'Game Over'
+                  : isWhiteTurn
+                    ? 'White to Move'
+                    : match.gameMode === 'ai'
+                      ? 'Black Bot Turn'
+                      : 'Black to Move'}
             </div>
           </div>
         </div>
         <div
           className={`match-status-pill ${
-            match.inCheck || match.status === 'CHECKMATE' ? 'alert' : ''
+            isAngry || match.inCheck || match.status === 'CHECKMATE' ? 'alert' : ''
           }`}
         >
-          {match.status}
+          {isAngry ? 'NO RULES' : match.status}
         </div>
       </div>
 
-      {/* Mode Switcher & Rule Toggles */}
-      <div className="mode-bar panel-stagger">
-        <div className="mode-segmented" role="group" aria-label="Game mode">
-          <button
-            type="button"
-            className={`mode-seg-btn ${match.gameMode === '2p' ? 'active' : ''}`}
-            onClick={() => handleModeSwitch('2p')}
-          >
-            2 Player Local
-          </button>
-          <button
-            type="button"
-            className={`mode-seg-btn ${match.gameMode === 'ai' ? 'active' : ''}`}
-            onClick={() => handleModeSwitch('ai')}
-          >
-            Vs AI Bot
-          </button>
+      {/* Chaos Counters while Total Angry is ON */}
+      {isAngry && (
+        <div className="chaos-stats-row">
+          <div className="chaos-stat-box">
+            <span className="metric-label">Rage Throws</span>
+            <strong>{match.chaosShotCount || 0}</strong>
+          </div>
+          <div className="chaos-stat-box">
+            <span className="metric-label">Toppled Pieces</span>
+            <strong>{match.chaosKnockdowns || 0}</strong>
+          </div>
         </div>
-        <div className="toggle-chips">
-          <button
-            type="button"
-            className={`toggle-chip ${match.strictMode ? 'active' : ''}`}
-            onClick={() => onToggleStrictMode(!match.strictMode)}
-            title="If enabled, illegal or overshot throws forfeit your turn"
-          >
-            Strict {match.strictMode ? 'On' : 'Off'}
-          </button>
-          {match.gameMode === '2p' && (
+      )}
+
+      {/* Standard Chess Mode Switcher & Toggles (locked smoothly while Total Angry pauses match) */}
+      {!isAngry && (
+        <div className="mode-bar panel-stagger">
+          <div className="mode-segmented" role="group" aria-label="Game mode">
             <button
               type="button"
-              className={`toggle-chip ${match.autoFlip ? 'active' : ''}`}
-              onClick={() => onToggleAutoFlip(!match.autoFlip)}
-              title="Automatically rotate board after each turn"
+              className={`mode-seg-btn ${match.gameMode === '2p' ? 'active' : ''}`}
+              onClick={() => handleModeSwitch('2p')}
             >
-              Auto-Flip
+              2 Player Local
             </button>
-          )}
+            <button
+              type="button"
+              className={`mode-seg-btn ${match.gameMode === 'ai' ? 'active' : ''}`}
+              onClick={() => handleModeSwitch('ai')}
+            >
+              Vs AI Bot
+            </button>
+          </div>
+          <div className="toggle-chips">
+            <button
+              type="button"
+              className={`toggle-chip ${match.strictMode ? 'active' : ''}`}
+              onClick={() => onToggleStrictMode(!match.strictMode)}
+              title="If enabled, illegal or overshot throws forfeit your turn"
+            >
+              Strict {match.strictMode ? 'On' : 'Off'}
+            </button>
+            {match.gameMode === '2p' && (
+              <button
+                type="button"
+                className={`toggle-chip ${match.autoFlip ? 'active' : ''}`}
+                onClick={() => onToggleAutoFlip(!match.autoFlip)}
+                title="Automatically rotate board after each turn"
+              >
+                Auto-Flip
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Opponent AI Difficulty Selector + Thinking Indicator */}
-      {match.gameMode === 'ai' && (
+      {!isAngry && match.gameMode === 'ai' && (
         <div className="ai-controls-card">
           <div className="stat-row-header">
             <span className="metric-label">AI Difficulty</span>
@@ -222,16 +294,18 @@ export function AnalyticsPanel({
           <div className={`telemetry-box ${statusClass}`}>
             <div className="metric-label">Landing</div>
             <div className="telemetry-value">
-              {telemetry.landingSquare ? telemetry.landingSquare.toUpperCase() : 'OUT'}
+              {telemetry.landingSquare ? String(telemetry.landingSquare).toUpperCase() : 'OUT'}
             </div>
             <div className="telemetry-sub">
               {telemetry.status === 'legal'
                 ? 'Legal'
                 : telemetry.status === 'capture'
                   ? 'Capture'
-                  : telemetry.status === 'illegal'
-                    ? 'Illegal'
-                    : 'Ready'}
+                  : telemetry.status === 'rage'
+                    ? 'Smash'
+                    : telemetry.status === 'illegal'
+                      ? 'Illegal'
+                      : 'Ready'}
             </div>
           </div>
         </div>
@@ -292,55 +366,59 @@ export function AnalyticsPanel({
       </div>
 
       {/* Captured Pieces & Material Balance */}
-      <div className="stat-card panel-stagger">
-        <div className="stat-row-header">
-          <span className="metric-label">Captured Tray</span>
-          <span className="adv-badge">{advText}</span>
-        </div>
-        <div className="captures-rows">
-          <div className="capture-row">
-            <span className="capture-side">W</span>
-            <span className="capture-glyphs">
-              {match.capturedByWhite.length
-                ? match.capturedByWhite.map((t, i) => (
-                    <span key={`wb_${i}`}>{PIECE_GLYPHS.b[t]}</span>
-                  ))
-                : '—'}
-            </span>
+      {!isAngry && (
+        <div className="stat-card panel-stagger">
+          <div className="stat-row-header">
+            <span className="metric-label">Captured Tray</span>
+            <span className="adv-badge">{advText}</span>
           </div>
-          <div className="capture-row">
-            <span className="capture-side">B</span>
-            <span className="capture-glyphs">
-              {match.capturedByBlack.length
-                ? match.capturedByBlack.map((t, i) => (
-                    <span key={`bw_${i}`}>{PIECE_GLYPHS.w[t]}</span>
-                  ))
-                : '—'}
-            </span>
+          <div className="captures-rows">
+            <div className="capture-row">
+              <span className="capture-side">W</span>
+              <span className="capture-glyphs">
+                {match.capturedByWhite.length
+                  ? match.capturedByWhite.map((t, i) => (
+                      <span key={`wb_${i}`}>{PIECE_GLYPHS.b[t]}</span>
+                    ))
+                  : '—'}
+              </span>
+            </div>
+            <div className="capture-row">
+              <span className="capture-side">B</span>
+              <span className="capture-glyphs">
+                {match.capturedByBlack.length
+                  ? match.capturedByBlack.map((t, i) => (
+                      <span key={`bw_${i}`}>{PIECE_GLYPHS.w[t]}</span>
+                    ))
+                  : '—'}
+              </span>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Move History Log */}
-      <div className="stat-card history-card panel-stagger">
-        <div className="stat-row-header">
-          <span className="metric-label">Move Log</span>
-          <span className="telemetry-sub">{match.history.length} Plies</span>
+      {!isAngry && (
+        <div className="stat-card history-card panel-stagger">
+          <div className="stat-row-header">
+            <span className="metric-label">Move Log</span>
+            <span className="telemetry-sub">{match.history.length} Plies</span>
+          </div>
+          <div ref={historyListRef} className="move-history-scroll">
+            {movePairs.length === 0 ? (
+              <div className="history-empty">Grab any White piece &amp; pull back to open…</div>
+            ) : (
+              movePairs.map((row) => (
+                <div key={row.num} className="move-row">
+                  <span className="move-num">{row.num}.</span>
+                  <span className="move-san">{row.white}</span>
+                  <span className="move-san">{row.black}</span>
+                </div>
+              ))
+            )}
+          </div>
         </div>
-        <div ref={historyListRef} className="move-history-scroll">
-          {movePairs.length === 0 ? (
-            <div className="history-empty">Grab any White piece &amp; pull back to open…</div>
-          ) : (
-            movePairs.map((row) => (
-              <div key={row.num} className="move-row">
-                <span className="move-num">{row.num}.</span>
-                <span className="move-san">{row.white}</span>
-                <span className="move-san">{row.black}</span>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
+      )}
 
       {/* Action Controls */}
       <div className="panel-actions-grid panel-stagger">
@@ -348,14 +426,19 @@ export function AnalyticsPanel({
           type="button"
           className="action-btn"
           onClick={onUndoMove}
-          disabled={match.history.length === 0}
+          disabled={isAngry || match.history.length === 0}
         >
           Undo Move
         </button>
         <button type="button" className="action-btn" onClick={onFlipBoard}>
           Flip Board
         </button>
-        <button type="button" className="action-btn" onClick={onResetGame}>
+        <button
+          type="button"
+          className="action-btn"
+          onClick={onResetGame}
+          disabled={isAngry}
+        >
           Reset Game
         </button>
         <button type="button" className="action-btn" onClick={onResetCamera}>

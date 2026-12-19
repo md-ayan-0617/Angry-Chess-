@@ -21,6 +21,7 @@ export default function App() {
   const engineRef = useRef(null);
   const scrollTriggerRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const savedMatchRef = useRef(null);
 
   const soundEngine = useMemo(() => new SoundEngine(), []);
 
@@ -64,6 +65,9 @@ export default function App() {
     gameOver: false,
     history: [],
     gameMode: '2p',
+    isTotalAngry: false,
+    chaosKnockdowns: 0,
+    chaosShotCount: 0,
     botDifficulty: 'medium',
     botThinking: false,
     aiEngineLabel: 'Stockfish 19 WASM',
@@ -366,6 +370,26 @@ export default function App() {
     setPopups((prev) => prev.filter((p) => p.id !== id));
   }, []);
 
+  const handleToggleTotalAngry = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine || engine.isRestoring || promotionPending) return;
+
+    if (engine.gameMode !== 'TOTAL_ANGRY') {
+      savedMatchRef.current = engine.captureMatchSnapshot();
+      engine.enterTotalAngry(savedMatchRef.current);
+    } else {
+      const snap = savedMatchRef.current;
+      engine.exitTotalAngry(snap);
+      savedMatchRef.current = null;
+    }
+  }, [promotionPending]);
+
+  const handleResetChaos = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine || engine.gameMode !== 'TOTAL_ANGRY') return;
+    engine.resetChaos(savedMatchRef.current);
+  }, []);
+
   return (
     <div ref={rootRef}>
       <Navbar
@@ -400,15 +424,22 @@ export default function App() {
             className="arena-cue-bar"
             style={{ visibility: arenaActive ? 'visible' : 'hidden' }}
           >
-            {!hasMovedOnce && (
-              <div className="arena-hint-pill">
-                <span className="arena-hint-dot" />
-                <span>
-                  {isDraggingPiece
-                    ? 'Aim & Release on Legal Square'
-                    : 'Pull Any White Piece Backward to Move'}
-                </span>
+            {match.isTotalAngry ? (
+              <div className="arena-hint-pill angry-pill">
+                <span className="angry-flame-dot" />
+                <span>TOTAL ANGRY ACTIVE — MATCH PAUSED</span>
               </div>
+            ) : (
+              !hasMovedOnce && (
+                <div className="arena-hint-pill">
+                  <span className="arena-hint-dot" />
+                  <span>
+                    {isDraggingPiece
+                      ? 'Aim & Release on Legal Square'
+                      : 'Pull Any White Piece Backward to Move'}
+                  </span>
+                </div>
+              )
             )}
             <div className="camera-state-badge">{cameraState.replace(/_/g, ' ')}</div>
           </div>
@@ -418,8 +449,11 @@ export default function App() {
               match={match}
               telemetry={telemetry}
               muted={muted}
+              reducedMotion={reducedMotion}
               onSetGameMode={(m) => engineRef.current?.setGameMode(m)}
               onSetBotDifficulty={(d) => engineRef.current?.setBotDifficulty(d)}
+              onToggleTotalAngry={handleToggleTotalAngry}
+              onResetChaos={handleResetChaos}
               onSetCameraPreset={(id) => engineRef.current?.setCameraPreset(id)}
               onToggleStrictMode={(v) => engineRef.current?.setStrictMode(v)}
               onToggleAutoFlip={(v) => engineRef.current?.setAutoFlip(v)}

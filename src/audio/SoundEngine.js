@@ -9,6 +9,7 @@ export class SoundEngine {
     this.ctx = null;
     this.muted = false;
     this.lastTickTime = 0;
+    this.lastRageImpactTime = 0;
   }
 
   ensureContext() {
@@ -260,5 +261,46 @@ export class SoundEngine {
     g.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.1);
+  }
+
+  playRageToggle(enabled) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freqs = enabled ? [146.83, 220, 293.66] : [392, 293.66];
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = enabled ? 'sawtooth' : 'triangle';
+      const t = now + idx * 0.05;
+      osc.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(enabled ? 0.06 : 0.07, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.28);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.3);
+    });
+  }
+
+  playRageImpact(intensity = 0.6) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastRageImpactTime < 0.045) return;
+    this.lastRageImpactTime = now;
+
+    const clamped = Math.min(1, Math.max(0.15, intensity));
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240 - clamped * 85, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.13);
+    gain.gain.setValueAtTime(0.28 * clamped, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
   }
 }

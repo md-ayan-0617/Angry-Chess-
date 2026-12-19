@@ -143,6 +143,18 @@ export class ChessEngine {
     this.knockbackBodies = [];
     this.particles = [];
 
+    // TOTAL ANGRY sandbox rage physics state
+    this.chaosEntries = [];
+    this.chaosColliderToEntry = new Map();
+    this.hoveredChaosEntry = null;
+    this.dragChaosEntry = null;
+    this.chaosThrownEntry = null;
+    this.chaosKnockdowns = 0;
+    this.chaosShotCount = 0;
+    this.hitstopRemaining = 0;
+    this.isRestoring = false;
+    this.restoreTweens = [];
+
     this.pointerNDC = new THREE.Vector2(0, 0);
     this.parallaxTarget = new THREE.Vector2(0, 0);
     this.parallaxCurrent = new THREE.Vector2(0, 0);
@@ -460,6 +472,38 @@ export class ChessEngine {
         return;
       }
 
+      if (this.gameMode === 'TOTAL_ANGRY') {
+        const cEntry = this._findChaosEntryAtPointer(e);
+        if (!cEntry) {
+          this.controls.enabled = true;
+          return;
+        }
+        this.controls.enabled = false;
+        if (this.camTween) {
+          this.camTween.kill();
+          this.camTween = null;
+        }
+        this.isDragging = true;
+        this.dragChaosEntry = cEntry;
+        this.focusSquare = cEntry.square || 'e4';
+        this._clearHover();
+
+        const p = cEntry.body.translation();
+        cEntry.dragAnchor = { x: p.x, y: Math.max(BOARD_SURFACE_Y, p.y), z: p.z };
+        cEntry.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+        cEntry.colliders.forEach((col) => col.setSensor(true));
+
+        this.renderer.domElement.setPointerCapture?.(e.pointerId);
+        this.renderer.domElement.style.cursor = 'grabbing';
+        this.originTileMesh.position.set(cEntry.dragAnchor.x, 0, cEntry.dragAnchor.z);
+        this.originTileMesh.visible = true;
+        this._setPieceRimGlow(cEntry, 0xff5a2a, 0.36);
+
+        this.callbacks.onDragChange?.(true);
+        this._updatePullFromPointer(e);
+        return;
+      }
+
       const targetSq = this._findLegalPieceAtPointer(e);
       if (!targetSq) {
         this.controls.enabled = true;
@@ -517,7 +561,11 @@ export class ChessEngine {
   }
 
   _canInteract() {
-    if (this.flightState || this.pendingPromotion || this.chess.isGameOver()) return false;
+    if (this.isRestoring || this.pendingPromotion) return false;
+    if (this.gameMode === 'TOTAL_ANGRY') {
+      return this.arenaActive && !this.disposed;
+    }
+    if (this.flightState || this.chess.isGameOver()) return false;
     if (this.cameraState !== CAMERA_STATES.AIM_READY) return false;
     if (this.gameMode === 'ai' && this.chess.turn() === 'b') return false;
     return true;
@@ -528,6 +576,7 @@ export class ChessEngine {
     if (this.disposed) return;
 
     this.rapierWorld = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
+    this.eventQueue = new RAPIER.EventQueue(true);
     const floorBody = this.rapierWorld.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     this.rapierWorld.createCollider(
       RAPIER.ColliderDesc.cuboid(BOARD_WIDTH / 2, 0.29, BOARD_WIDTH / 2)
@@ -680,10 +729,16 @@ export class ChessEngine {
   }
 
   _clearHover() {
+    if (this.hoveredChaosEntry) {
+      this._setPieceRimGlow(this.hoveredChaosEntry, 0x000000, 0);
+      this.hoveredChaosEntry = null;
+    }
     if (this.hoveredSquare) {
       const prev = this.pieceMeshesBySquare.get(this.hoveredSquare);
       this._setPieceRimGlow(prev, 0x000000, 0);
       this.hoveredSquare = null;
+    }
+    if (this.renderer?.domElement && !this.isDragging && this.arenaActive) {
       this.renderer.domElement.style.cursor = 'default';
     }
   }
@@ -749,7 +804,59 @@ export class ChessEngine {
     return bestSq;
   }
 
+  _findChaosEntryAtPointer(e) {
+    const activeEntries = this.chaosEntries.filter(
+      (c) => c.mesh.visible && c.body.translation().y > -1.8
+    );
+    if (activeEntries.length === 0) return null;
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -(((e.clientY - rect.top) / rect.height) * 2 - 1)
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+
+    const hits = this.raycaster.intersectObjects(
+      activeEntries.map((p) => p.mesh),
+      true
+    );
+    if (hits.length > 0) {
+      let obj = hits[0].object;
+      while (obj && obj.parent !== this.piecesGroup) obj = obj.parent;
+      const found = activeEntries.find((p) => p.mesh === obj);
+      if (found) return found;
+    }
+
+    const localHit = this._raycastBoardLocal(e, 0.12);
+    if (!localHit) return null;
+    let best = null;
+    let bestDist = 0.36;
+    for (const c of activeEntries) {
+      const p = c.body.translation();
+      const d = Math.hypot(localHit.x - p.x, localHit.z - p.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    return best;
+  }
+
   _updateHoverFromPointer(e) {
+    if (this.gameMode === 'TOTAL_ANGRY') {
+      const cEntry = this._findChaosEntryAtPointer(e);
+      if (cEntry !== this.hoveredChaosEntry) {
+        this._clearHover();
+        if (cEntry) {
+          this.hoveredChaosEntry = cEntry;
+          this._setPieceRimGlow(cEntry, 0xff5a2a, 0.28);
+          this.renderer.domElement.style.cursor = 'grab';
+        }
+      }
+      return;
+    }
+
     const sq = this._findLegalPieceAtPointer(e);
     if (sq !== this.hoveredSquare) {
       this._clearHover();
@@ -762,7 +869,131 @@ export class ChessEngine {
     }
   }
 
+  _updateChaosPull(e) {
+    const entry = this.dragChaosEntry;
+    if (!entry) return;
+    const localHit = this._raycastBoardLocal(e, 0.16);
+    if (!localHit) return;
+
+    const anchor = entry.dragAnchor;
+    let rawPullX = localHit.x - anchor.x;
+    let rawPullZ = localHit.z - anchor.z;
+    const rawDist = Math.hypot(rawPullX, rawPullZ);
+    const clampedDist = Math.min(rawDist, MAX_PULL_DISTANCE);
+
+    if (rawDist > 1e-5) {
+      rawPullX = (rawPullX / rawDist) * clampedDist;
+      rawPullZ = (rawPullZ / rawDist) * clampedDist;
+    }
+
+    const pullNorm = clampedDist / MAX_PULL_DISTANCE;
+    const powerPct = Math.round(pullNorm * 100);
+
+    const drawOffsetFactor = 0.36;
+    const drawnX = anchor.x + rawPullX * drawOffsetFactor;
+    const drawnZ = anchor.z + rawPullZ * drawOffsetFactor;
+    const drawnY = anchor.y + 0.14 * pullNorm;
+
+    entry.body.setNextKinematicTranslation({ x: drawnX, y: drawnY, z: drawnZ });
+
+    const forwardX = clampedDist > 1e-4 ? -rawPullX / clampedDist : 0;
+    const forwardZ = clampedDist > 1e-4 ? -rawPullZ / clampedDist : -1;
+
+    const tiltQ = new THREE.Quaternion();
+    if (pullNorm > CANCEL_PULL_NORM) {
+      const tiltE = new THREE.Euler(forwardZ * 0.18 * pullNorm, 0, -forwardX * 0.18 * pullNorm);
+      tiltQ.setFromEuler(tiltE);
+    }
+    entry.body.setNextKinematicRotation({ x: tiltQ.x, y: tiltQ.y, z: tiltQ.z, w: tiltQ.w });
+
+    if (pullNorm <= CANCEL_PULL_NORM) {
+      this.dragEvaluation = { status: 'cancel', powerPct: 0 };
+      this.tetherLine.visible = false;
+      this.landingTileGroup.visible = false;
+      this._hideTrajectory();
+      this.callbacks.onTelemetry?.({
+        selectedLabel: `${entry.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[entry.type]} (Free)`,
+        powerPct: 0,
+        distanceSquares: 0,
+        landingSquare: 'FREE',
+        status: 'cancel',
+        reason: 'Release to cancel launch',
+      });
+      return;
+    }
+
+    // Free ballistic velocity directly mapped from pull distance
+    const speed = pullNorm * 13.8;
+    const vx = forwardX * speed;
+    const vz = forwardZ * speed;
+    const vy = 1.65 + pullNorm * 5.65;
+    const gAbs = Math.abs(GRAVITY_Y);
+    const disc = vy * vy + 2 * gAbs * drawnY;
+    const flightDuration = Math.max(0.24, (vy + Math.sqrt(Math.max(0, disc))) / gAbs);
+    const landX = drawnX + vx * flightDuration;
+    const landZ = drawnZ + vz * flightDuration;
+    const throwDist = Math.hypot(landX - anchor.x, landZ - anchor.z);
+
+    this.dragEvaluation = {
+      status: 'rage',
+      powerPct,
+      vx,
+      vy,
+      vz,
+      forwardX,
+      forwardZ,
+      drawnPos: new THREE.Vector3(drawnX, drawnY, drawnZ),
+      targetPos: new THREE.Vector3(landX, 0, landZ),
+    };
+
+    // Fiery rage aim guide & unconstrained landing crosshair
+    const posArr = this.tetherLine.geometry.attributes.position.array;
+    posArr[0] = anchor.x;
+    posArr[1] = anchor.y + 0.08;
+    posArr[2] = anchor.z;
+    posArr[3] = drawnX;
+    posArr[4] = drawnY + 0.14;
+    posArr[5] = drawnZ;
+    this.tetherLine.geometry.attributes.position.needsUpdate = true;
+    this.tetherMat.color.setHex(0xff6b3d);
+    this.tetherLine.visible = true;
+
+    this.landingTileGroup.position.set(landX, 0, landZ);
+    this.landingFillMat.color.setHex(0xd9381e);
+    this.landingBorderMat.color.setHex(0xff8c42);
+    this.landingTileGroup.visible = true;
+
+    for (let i = 0; i < TRAJECTORY_DOT_COUNT; i += 1) {
+      const frac = (i + 1) / TRAJECTORY_DOT_COUNT;
+      const t = frac * flightDuration;
+      const dot = this.trajectoryDots[i];
+      dot.position.set(
+        drawnX + vx * t,
+        Math.max(0.02, drawnY + vy * t + 0.5 * GRAVITY_Y * t * t + 0.06 * (1 - frac)),
+        drawnZ + vz * t
+      );
+      dot.material.color.setHex(i % 2 === 0 ? 0xff944d : 0xff4d2e);
+      dot.visible = true;
+    }
+
+    this.soundEngine?.playPullTick(powerPct);
+    const estSq = worldXZToSquare(landX, landZ);
+    this.callbacks.onTelemetry?.({
+      selectedLabel: `${entry.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[entry.type]} (Free)`,
+      powerPct,
+      distanceSquares: Number((throwDist / SQUARE_SIZE).toFixed(1)),
+      landingSquare: estSq ? estSq : 'AIR',
+      status: 'rage',
+      reason: `SMASH LAUNCH — ${Math.round(speed)} u/s`,
+    });
+  }
+
   _updatePullFromPointer(e) {
+    if (this.gameMode === 'TOTAL_ANGRY') {
+      this._updateChaosPull(e);
+      return;
+    }
+
     const originSq = this.dragOriginSquare;
     const entry = this.pieceMeshesBySquare.get(originSq);
     if (!entry) return;
@@ -996,7 +1227,61 @@ export class ChessEngine {
     this._hideTrajectory();
   }
 
+  _releaseChaosSlingshot() {
+    const entry = this.dragChaosEntry;
+    const ev = this.dragEvaluation;
+    this.dragChaosEntry = null;
+    this.dragEvaluation = null;
+    this._clearAimVisuals();
+
+    this.callbacks.onTelemetry?.({
+      selectedLabel: 'Grab ANY piece (W or B)',
+      powerPct: 0,
+      distanceSquares: 0,
+      landingSquare: 'FREE',
+      status: 'idle',
+      reason: 'TOTAL ANGRY — No rules, pure chaos',
+    });
+
+    if (!entry) return;
+    this._setPieceRimGlow(entry, 0x000000, 0);
+    entry.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+    entry.colliders.forEach((col) => col.setSensor(false));
+
+    if (!ev || ev.status === 'cancel') {
+      this.soundEngine?.playCancel();
+      entry.body.setTranslation(entry.dragAnchor, true);
+      entry.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+      entry.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      entry.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      return;
+    }
+
+    entry.body.enableCcd(true);
+    entry.body.setLinearDamping(0.05);
+    entry.body.setAngularDamping(0.14);
+    entry.body.setLinvel({ x: ev.vx, y: ev.vy, z: ev.vz }, true);
+    entry.body.setAngvel(
+      {
+        x: ev.forwardZ * 6.5,
+        y: (Math.random() - 0.5) * 3.5,
+        z: -ev.forwardX * 6.5,
+      },
+      true
+    );
+
+    this.chaosThrownEntry = entry;
+    this.chaosShotCount += 1;
+    this.soundEngine?.playLaunch(ev.powerPct || 75);
+    this._emitHUD();
+  }
+
   _releaseSlingshot() {
+    if (this.gameMode === 'TOTAL_ANGRY') {
+      this._releaseChaosSlingshot();
+      return;
+    }
+
     const originSq = this.dragOriginSquare;
     const ev = this.dragEvaluation;
     const entry = this.pieceMeshesBySquare.get(originSq);
@@ -1601,6 +1886,7 @@ export class ChessEngine {
   }
 
   undoMove() {
+    if (this.gameMode === 'TOTAL_ANGRY' || this.isRestoring) return;
     if (this.flightState || this.pendingPromotion) return;
     this._cancelAITurn();
     if (this.chess.history().length === 0) return;
@@ -1619,6 +1905,7 @@ export class ChessEngine {
   }
 
   resetGame() {
+    if (this.gameMode === 'TOTAL_ANGRY' || this.isRestoring) return;
     this._cancelAITurn();
     this._clearKnockbackBodies();
     this.flightState = null;
@@ -1635,6 +1922,7 @@ export class ChessEngine {
   }
 
   setGameMode(mode) {
+    if (this.gameMode === 'TOTAL_ANGRY' && mode !== 'TOTAL_ANGRY') return;
     this.gameMode = mode;
     if (mode === '2p') {
       this._cancelAITurn();
@@ -1644,6 +1932,377 @@ export class ChessEngine {
     if (mode === 'ai' && this.chess.turn() === 'b' && this.arenaActive && !this.flightState) {
       this._scheduleAIMove();
     }
+    this._emitHUD();
+  }
+
+  captureMatchSnapshot() {
+    // Settle any pending flight visually onto final destination cleanly before snapshotting
+    if (this.flightState) {
+      const fs = this.flightState;
+      this.flightState = null;
+      const originXZ = fs.originXZ;
+      fs.entry.mesh.position.set(originXZ.x, BOARD_SURFACE_Y, originXZ.z);
+      fs.entry.mesh.rotation.set(0, 0, 0);
+    }
+
+    const pieces = [];
+    for (const [square, entry] of this.pieceMeshesBySquare.entries()) {
+      pieces.push({
+        square,
+        color: entry.color,
+        type: entry.type,
+        position: {
+          x: entry.mesh.position.x,
+          y: entry.mesh.position.y,
+          z: entry.mesh.position.z,
+        },
+        quaternion: {
+          x: entry.mesh.quaternion.x,
+          y: entry.mesh.quaternion.y,
+          z: entry.mesh.quaternion.z,
+          w: entry.mesh.quaternion.w,
+        },
+        visible: entry.mesh.visible,
+      });
+    }
+
+    return {
+      fen: this.chess.fen(),
+      pgn: this.chess.pgn(),
+      turn: this.chess.turn(),
+      previousMode: this.gameMode === 'TOTAL_ANGRY' ? '2p' : this.gameMode,
+      cameraState: this.cameraState,
+      pieces,
+    };
+  }
+
+  _clearChaosBodies() {
+    for (const tw of this.restoreTweens) tw.kill();
+    this.restoreTweens = [];
+    for (const c of this.chaosEntries) {
+      if (c.body && this.rapierWorld) {
+        this.rapierWorld.removeRigidBody(c.body);
+      }
+    }
+    this.chaosEntries = [];
+    this.chaosColliderToEntry.clear();
+    this.hoveredChaosEntry = null;
+    this.dragChaosEntry = null;
+    this.chaosThrownEntry = null;
+  }
+
+  _createChaosRigidBodyForEntry(entry, pos, quat) {
+    const info = this.manifest.pieces[assetKeyFromChessPiece(entry.color, entry.type)];
+    const cfg = PIECE_PHYSICS_CONFIG[entry.type] || PIECE_PHYSICS_CONFIG.p;
+    const h = info.height * WORLD_SCALE;
+    const rBase = info.baseRadius * WORLD_SCALE;
+
+    const rb = this.rapierWorld.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(pos.x, pos.y, pos.z)
+        .setRotation(quat)
+        .setCanSleep(true)
+        .setLinearDamping(0.42)
+        .setAngularDamping(0.62)
+    );
+
+    const lowerH = h * 0.42;
+    const upperH = h * 0.56;
+    const c1 = this.rapierWorld.createCollider(
+      RAPIER.ColliderDesc.cylinder(lowerH / 2, rBase * 0.92)
+        .setTranslation(0, lowerH / 2, 0)
+        .setMass(cfg.mass * 0.72)
+        .setFriction(0.66)
+        .setRestitution(0.22)
+        .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+      rb
+    );
+    const c2 = this.rapierWorld.createCollider(
+      RAPIER.ColliderDesc.cylinder(upperH / 2, rBase * 0.58)
+        .setTranslation(0, lowerH + upperH / 2, 0)
+        .setMass(cfg.mass * 0.28)
+        .setFriction(0.6)
+        .setRestitution(0.24)
+        .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+      rb
+    );
+    rb.sleep();
+
+    this.chaosColliderToEntry.set(c1.handle, entry);
+    this.chaosColliderToEntry.set(c2.handle, entry);
+    entry.body = rb;
+    entry.colliders = [c1, c2];
+  }
+
+  enterTotalAngry(snapshot) {
+    if (!this.ready || this.isRestoring || this.gameMode === 'TOTAL_ANGRY') return;
+    this._cancelAITurn();
+    this._clearKnockbackBodies();
+    this._clearHover();
+    this._clearAimVisuals();
+    this.checkKingRing.visible = false;
+    this.isDragging = false;
+    this.hitstopRemaining = 0;
+    this.chaosShotCount = 0;
+    this.chaosKnockdowns = 0;
+
+    // Drain any stale Rapier collision events before populating chaos bodies
+    this.eventQueue?.drainCollisionEvents(() => {});
+
+    for (const tw of this.restoreTweens) tw.kill();
+    this.restoreTweens = [];
+
+    this._clearChaosBodies();
+
+    const snapList = snapshot?.pieces || [];
+    const bySq = new Map(snapList.map((s) => [s.square, s]));
+
+    for (const [square, entry] of this.pieceMeshesBySquare.entries()) {
+      const snap = bySq.get(square);
+      const pos = snap ? snap.position : entry.mesh.position;
+      const quat = snap
+        ? snap.quaternion
+        : {
+            x: entry.mesh.quaternion.x,
+            y: entry.mesh.quaternion.y,
+            z: entry.mesh.quaternion.z,
+            w: entry.mesh.quaternion.w,
+          };
+
+      const cEntry = {
+        id: `${entry.color}_${entry.type}_${square}`,
+        square,
+        color: entry.color,
+        type: entry.type,
+        mesh: entry.mesh,
+        mats: entry.mats,
+        knocked: false,
+        body: null,
+        colliders: [],
+      };
+      this._createChaosRigidBodyForEntry(cEntry, pos, quat);
+      this.chaosEntries.push(cEntry);
+    }
+
+    this.pieceMeshesBySquare.clear();
+    this.gameMode = 'TOTAL_ANGRY';
+    this.cameraState = CAMERA_STATES.AIM_READY;
+    this.controls.enabled = this.arenaActive;
+    this.soundEngine?.playRageToggle(true);
+    this.callbacks.onTelemetry?.({
+      selectedLabel: 'Grab ANY piece (W or B)',
+      powerPct: 0,
+      distanceSquares: 0,
+      landingSquare: 'FREE',
+      status: 'idle',
+      reason: 'TOTAL ANGRY — No rules, pure chaos',
+    });
+    this._emitHUD();
+  }
+
+  resetChaos(snapshot) {
+    if (this.gameMode !== 'TOTAL_ANGRY' || !snapshot?.pieces) return;
+    this.isDragging = false;
+    this.dragChaosEntry = null;
+    this.dragEvaluation = null;
+    this.hitstopRemaining = 0;
+    this._clearAimVisuals();
+    this._clearHover();
+
+    const snapMap = new Map(snapshot.pieces.map((p) => [p.square, p]));
+    this.chaosKnockdowns = 0;
+    this.chaosShotCount = 0;
+
+    for (const c of this.chaosEntries) {
+      this._setPieceRimGlow(c, 0x000000, 0);
+      const snap = snapMap.get(c.square);
+      if (!snap) continue;
+      c.knocked = false;
+      c.mesh.visible = snap.visible;
+
+      const curPos = c.mesh.position.clone();
+      const curQuat = c.mesh.quaternion.clone();
+      const dstPos = new THREE.Vector3(snap.position.x, snap.position.y, snap.position.z);
+      const dstQuat = new THREE.Quaternion(
+        snap.quaternion.x,
+        snap.quaternion.y,
+        snap.quaternion.z,
+        snap.quaternion.w
+      );
+
+      // Pause dynamic physics cleanly during quick spring-back standup
+      c.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+      c.colliders.forEach((col) => col.setSensor(true));
+
+      const tweenObj = { t: 0 };
+      const tw = gsap.to(tweenObj, {
+        t: 1,
+        duration: this.reducedMotion ? 0.14 : 0.45,
+        ease: 'back.out(1.4)',
+        onUpdate: () => {
+          const p = tweenObj.t;
+          const nextPos = new THREE.Vector3().lerpVectors(curPos, dstPos, p);
+          const nextQuat = new THREE.Quaternion().slerpQuaternions(curQuat, dstQuat, p);
+          c.body.setNextKinematicTranslation(nextPos);
+          c.body.setNextKinematicRotation(nextQuat);
+        },
+        onComplete: () => {
+          if (this.gameMode !== 'TOTAL_ANGRY' || !c.body) return;
+          c.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+          c.colliders.forEach((col) => col.setSensor(false));
+          c.body.setTranslation(dstPos, true);
+          c.body.setRotation(dstQuat, true);
+          c.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          c.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          c.body.setLinearDamping(0.42);
+          c.body.setAngularDamping(0.62);
+          c.body.sleep();
+        },
+      });
+      this.restoreTweens.push(tw);
+    }
+
+    this.soundEngine?.playRageToggle(true);
+    this._emitHUD();
+  }
+
+  exitTotalAngry(snapshot) {
+    if (this.gameMode !== 'TOTAL_ANGRY') return;
+    this.isDragging = false;
+    this.dragChaosEntry = null;
+    this.dragEvaluation = null;
+    this.hitstopRemaining = 0;
+    this._clearAimVisuals();
+    this._clearHover();
+
+    for (const tw of this.restoreTweens) tw.kill();
+    this.restoreTweens = [];
+
+    // Read every piece mesh's current chaotic transform before clearing physics bodies
+    const existingBySquare = new Map();
+    for (const c of this.chaosEntries) {
+      this._setPieceRimGlow(c, 0x000000, 0);
+      existingBySquare.set(c.square, {
+        square: c.square,
+        color: c.color,
+        type: c.type,
+        mesh: c.mesh,
+        mats: c.mats,
+        curPos: c.mesh.position.clone(),
+        curQuat: c.mesh.quaternion.clone(),
+      });
+    }
+
+    this._clearChaosBodies();
+    this.eventQueue?.drainCollisionEvents(() => {});
+
+    // Restore exact saved chess.js FEN & move history
+    if (snapshot) {
+      let loaded = false;
+      if (snapshot.pgn) {
+        try {
+          this.chess.loadPgn(snapshot.pgn);
+          loaded = this.chess.fen() === snapshot.fen;
+        } catch {
+          loaded = false;
+        }
+      }
+      if (!loaded && snapshot.fen) {
+        this.chess.load(snapshot.fen);
+      }
+      this.gameMode = snapshot.previousMode || '2p';
+    } else {
+      this.gameMode = '2p';
+    }
+
+    this.pieceMeshesBySquare.clear();
+    this.isRestoring = true;
+    this.cameraState = CAMERA_STATES.AIM_READY;
+    this.controls.enabled = this.arenaActive;
+    this.soundEngine?.playRageToggle(false);
+
+    this.callbacks.onTelemetry?.({
+      selectedLabel: 'Drag any active piece',
+      powerPct: 0,
+      distanceSquares: 0,
+      landingSquare: '—',
+      status: 'idle',
+      reason: '',
+    });
+
+    const snapPieces = snapshot?.pieces || [];
+    let pendingTweens = snapPieces.length;
+
+    const finishRestore = () => {
+      if (this.disposed) return;
+      this.isRestoring = false;
+      this._updateCheckHighlight();
+      this._emitHUD();
+      if (this.gameMode === 'ai' && this.chess.turn() === 'b' && this.arenaActive && !this.chess.isGameOver()) {
+        this._scheduleAIMove();
+      }
+    };
+
+    if (pendingTweens === 0) {
+      this.syncPiecesFromChess();
+      finishRestore();
+      return;
+    }
+
+    snapPieces.forEach((snap) => {
+      let entry = existingBySquare.get(snap.square);
+      if (!entry) {
+        const spawned = this._spawnPieceMesh(snap.color, snap.type, snap.square);
+        entry = {
+          ...spawned,
+          curPos: spawned.mesh.position.clone(),
+          curQuat: spawned.mesh.quaternion.clone(),
+        };
+      }
+      entry.mesh.visible = snap.visible;
+      const cleanEntry = {
+        square: snap.square,
+        color: snap.color,
+        type: snap.type,
+        mesh: entry.mesh,
+        mats: entry.mats,
+      };
+      this.pieceMeshesBySquare.set(snap.square, cleanEntry);
+
+      const startPos = entry.curPos;
+      const startQuat = entry.curQuat;
+      const destPos = new THREE.Vector3(snap.position.x, snap.position.y, snap.position.z);
+      const destQuat = new THREE.Quaternion(
+        snap.quaternion.x,
+        snap.quaternion.y,
+        snap.quaternion.z,
+        snap.quaternion.w
+      );
+
+      const tweenProxy = { t: 0 };
+      const tw = gsap.to(tweenProxy, {
+        t: 1,
+        duration: this.reducedMotion ? 0.16 : 0.6,
+        ease: 'back.out(1.4)',
+        onUpdate: () => {
+          const p = tweenProxy.t;
+          cleanEntry.mesh.position.lerpVectors(startPos, destPos, p);
+          // Subtle graceful arc lift for tumbled/off-board pieces flying home
+          cleanEntry.mesh.position.y += Math.sin(p * Math.PI) * 0.48;
+          cleanEntry.mesh.quaternion.slerpQuaternions(startQuat, destQuat, p);
+        },
+        onComplete: () => {
+          cleanEntry.mesh.position.copy(destPos);
+          cleanEntry.mesh.quaternion.copy(destQuat);
+          pendingTweens -= 1;
+          if (pendingTweens <= 0) {
+            finishRestore();
+          }
+        },
+      });
+      this.restoreTweens.push(tw);
+    });
+
     this._emitHUD();
   }
 
@@ -2059,6 +2718,9 @@ export class ChessEngine {
       gameOver: this.chess.isGameOver(),
       history: hist.map((m) => m.san),
       gameMode: this.gameMode,
+      isTotalAngry: this.gameMode === 'TOTAL_ANGRY',
+      chaosKnockdowns: this.chaosKnockdowns,
+      chaosShotCount: this.chaosShotCount,
       botDifficulty: this.botDifficulty,
       botThinking: this.botThinking,
       aiEngineLabel: this.aiEngineLabel,
@@ -2369,6 +3031,103 @@ export class ChessEngine {
     }
   }
 
+  _stepChaosPhysics(dt) {
+    if (
+      !this.arenaActive ||
+      this.gameMode !== 'TOTAL_ANGRY' ||
+      !this.rapierWorld ||
+      this.chaosEntries.length === 0
+    ) {
+      return;
+    }
+
+    if (this.hitstopRemaining > 0) {
+      this.hitstopRemaining = Math.max(0, this.hitstopRemaining - dt);
+      return;
+    }
+
+    this.physicsAccumulator = Math.min(this.physicsAccumulator + dt, 0.06);
+    let knockedChanged = false;
+    const tiltLimitCos = Math.cos((45 * Math.PI) / 180);
+    const q = new THREE.Quaternion();
+    const up = new THREE.Vector3();
+
+    while (this.physicsAccumulator >= 1 / 60) {
+      this.rapierWorld.step(this.eventQueue);
+      this.physicsAccumulator -= 1 / 60;
+
+      this.eventQueue?.drainCollisionEvents((h1, h2, started) => {
+        if (!started) return;
+        const e1 = this.chaosColliderToEntry.get(h1);
+        const e2 = this.chaosColliderToEntry.get(h2);
+        const b1 = e1?.body;
+        const b2 = e2?.body;
+        if (!b1 && !b2) return;
+
+        const v1 = b1 ? b1.linvel() : { x: 0, y: 0, z: 0 };
+        const v2 = b2 ? b2.linvel() : { x: 0, y: 0, z: 0 };
+        const relSpeed = Math.hypot(v1.x - v2.x, v1.y - v2.y, v1.z - v2.z);
+
+        if (e1 && e2 && relSpeed > 1.75) {
+          const intensity = Math.min(1, relSpeed / 9.2);
+          this.soundEngine?.playRageImpact(intensity);
+          this.shakeTrauma = Math.max(this.shakeTrauma, intensity * 0.78);
+          const p1 = b1.translation();
+          const p2 = b2.translation();
+          this._spawnImpactSparks(
+            new THREE.Vector3((p1.x + p2.x) * 0.5, Math.max(0.15, (p1.y + p2.y) * 0.5 + 0.2), (p1.z + p2.z) * 0.5),
+            12,
+            true
+          );
+          if (intensity > 0.55 && !this.reducedMotion) {
+            this.hitstopRemaining = Math.max(this.hitstopRemaining, 0.032);
+          }
+        } else if ((!e1 || !e2) && relSpeed > 2.8) {
+          const intensity = Math.min(0.75, relSpeed / 11.5);
+          this.soundEngine?.playRageImpact(intensity * 0.75);
+          const refBody = b1 || b2;
+          const pr = refBody.translation();
+          this._spawnImpactSparks(new THREE.Vector3(pr.x, Math.max(0.06, pr.y + 0.08), pr.z), 7, false);
+        }
+      });
+
+      for (const c of this.chaosEntries) {
+        const pos = c.body.translation();
+        const rot = c.body.rotation();
+        c.mesh.position.set(pos.x, pos.y, pos.z);
+        c.mesh.quaternion.set(rot.x, rot.y, rot.z, rot.w);
+
+        // Increase damping naturally once a fast airborne piece lands onto the board surface
+        if (c !== this.dragChaosEntry && pos.y < 0.14 && pos.y > -0.2) {
+          const v = c.body.linvel();
+          if (Math.hypot(v.x, v.y, v.z) < 5.0) {
+            c.body.setLinearDamping(0.35);
+            c.body.setAngularDamping(0.55);
+          }
+        }
+
+        if (!c.knocked) {
+          q.set(rot.x, rot.y, rot.z, rot.w);
+          up.set(0, 1, 0).applyQuaternion(q);
+          if (up.y < tiltLimitCos || pos.y < -0.5) {
+            c.knocked = true;
+            this.chaosKnockdowns += 1;
+            knockedChanged = true;
+          }
+        }
+
+        if (pos.y < -7.5 && c.mesh.visible) {
+          c.mesh.visible = false;
+          c.body.sleep();
+        }
+      }
+    }
+
+    if (knockedChanged) {
+      this._emitHUD();
+    }
+  }
+
   _updateRapierKnockbacks(dt) {
     if (!this.rapierWorld || this.knockbackBodies.length === 0) return;
 
@@ -2432,8 +3191,12 @@ export class ChessEngine {
       }
 
       this._updateBoardTransformFromScroll(dt);
-      this._updateFlight(dt);
-      this._updateRapierKnockbacks(dt);
+      if (this.gameMode === 'TOTAL_ANGRY') {
+        this._stepChaosPhysics(dt);
+      } else {
+        this._updateFlight(dt);
+        this._updateRapierKnockbacks(dt);
+      }
       this._updateParticles(dt);
 
       // Zero-sum camera shake offset around render so OrbitControls / GSAP poses never drift
@@ -2463,6 +3226,7 @@ export class ChessEngine {
     clearTimeout(this.impactHoldTimer);
     clearTimeout(this.heroIdleTimer);
     if (this.camTween) this.camTween.kill();
+    this._clearChaosBodies();
     this._cancelAITurn();
     this.botEngine?.dispose();
     if (this.rafId) cancelAnimationFrame(this.rafId);
