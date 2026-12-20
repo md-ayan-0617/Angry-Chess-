@@ -3,10 +3,8 @@ import React from 'react';
 export function Navbar({
   scrolled,
   arenaActive,
-  sidePanelVisible = true,
   muted,
   onToggleMute,
-  onToggleSidePanel,
   onOpenInfo,
   onJumpTo,
 }) {
@@ -46,20 +44,9 @@ export function Navbar({
           {muted ? 'Audio Off' : 'Audio On'}
         </button>
         {arenaActive && (
-          <>
-            <button
-              type="button"
-              className={`nav-pill-btn nav-hud-btn ${!sidePanelVisible ? 'active' : ''}`}
-              onClick={onToggleSidePanel}
-              aria-pressed={!sidePanelVisible}
-              title={sidePanelVisible ? 'Hide controls & center chessboard (H)' : 'Show controls panel (H)'}
-            >
-              {sidePanelVisible ? 'Full View' : 'Show HUD'}
-            </button>
-            <button type="button" className="nav-pill-btn" onClick={() => onJumpTo('hero')}>
-              Showcase ↑
-            </button>
-          </>
+          <button type="button" className="nav-pill-btn" onClick={() => onJumpTo('hero')}>
+            Showcase ↑
+          </button>
         )}
       </nav>
     </header>

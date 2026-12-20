@@ -85,7 +85,7 @@ export default function App() {
     inCheck: false,
     gameOver: false,
     history: [],
-    gameMode: '2p',
+    gameMode: 'ai',
     isTotalAngry: false,
     chaosKnockdowns: 0,
     chaosShotCount: 0,
@@ -470,10 +470,8 @@ export default function App() {
       <Navbar
         scrolled={navScrolled}
         arenaActive={arenaActive}
-        sidePanelVisible={sidePanelVisible}
         muted={muted}
         onToggleMute={handleToggleMute}
-        onToggleSidePanel={handleToggleSidePanel}
         onOpenInfo={setInfoModal}
         onJumpTo={handleJumpTo}
       />
@@ -524,8 +522,10 @@ export default function App() {
           <div
             className={`analytics-dock-shell ${
               compactLayout && !viewportProfile.isLandscapeShort ? 'bottom-dock' : 'side-dock'
-            } ${arenaActive && !sidePanelVisible ? 'hud-hidden' : ''}`}
-            style={{ pointerEvents: arenaActive && sidePanelVisible ? 'auto' : 'none' }}
+            } ${arenaActive && sidePanelVisible ? 'dock-active' : ''} ${
+              arenaActive && !sidePanelVisible ? 'hud-hidden' : ''
+            }`}
+            style={{ pointerEvents: 'none' }}
           >
             <AnalyticsPanel
               match={match}

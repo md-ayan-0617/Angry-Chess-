@@ -119,7 +119,7 @@ export class ChessEngine {
 
     this.chess = new Chess();
     this.botEngine = new ChessBotEngine();
-    this.gameMode = '2p'; // '2p' | 'ai'
+    this.gameMode = 'ai'; // '2p' | 'ai'
     this.botDifficulty = 'medium'; // 'easy' | 'medium' | 'hard'
     this.botThinking = false;
     this.aiEngineLabel = 'Stockfish 19 WASM';
@@ -666,7 +666,7 @@ export class ChessEngine {
           return;
         }
         this.controls.enabled = false;
-        this._cancelCameraAnimations();
+        this._cancelCameraAnimations({ manualCamera: false });
         this.isDragging = true;
         this.dragChaosEntry = cEntry;
         this.focusSquare = cEntry.square || 'e4';
@@ -696,7 +696,7 @@ export class ChessEngine {
       }
 
       this.controls.enabled = false;
-      this._cancelCameraAnimations();
+      this._cancelCameraAnimations({ manualCamera: false });
       this.isDragging = true;
       this.dragOriginSquare = targetSq;
       this.focusSquare = targetSq;
@@ -796,6 +796,7 @@ export class ChessEngine {
 
     window.addEventListener('resize', this._onResize);
     window.addEventListener('orientationchange', this._onOrientationChange);
+    document.addEventListener('fullscreenchange', this._onOrientationChange);
     window.addEventListener('pointermove', this._onPointerMove);
     this.renderer.domElement.addEventListener('pointerdown', this._onPointerDown, { capture: true });
     this.renderer.domElement.addEventListener('touchmove', this._onTouchMove, { passive: false });
@@ -2458,7 +2459,7 @@ export class ChessEngine {
       fen: this.chess.fen(),
       pgn: this.chess.pgn(),
       turn: this.chess.turn(),
-      previousMode: this.gameMode === 'TOTAL_ANGRY' ? '2p' : this.gameMode,
+      previousMode: this.gameMode === 'TOTAL_ANGRY' ? 'ai' : this.gameMode,
       invalidMoveCounts: { ...this.invalidMoveCounts },
       cameraState: this.cameraState,
       pieces,
@@ -2699,12 +2700,12 @@ export class ChessEngine {
       if (!loaded && snapshot.fen) {
         this.chess.load(snapshot.fen);
       }
-      this.gameMode = snapshot.previousMode || '2p';
+      this.gameMode = snapshot.previousMode || 'ai';
       this.invalidMoveCounts = snapshot.invalidMoveCounts
         ? { ...snapshot.invalidMoveCounts }
         : { w: 0, b: 0 };
     } else {
-      this.gameMode = '2p';
+      this.gameMode = 'ai';
     }
 
     this.pieceMeshesBySquare.clear();
@@ -2990,7 +2991,7 @@ export class ChessEngine {
     };
   }
 
-  _cancelCameraAnimations() {
+  _cancelCameraAnimations({ manualCamera = true } = {}) {
     clearTimeout(this.impactHoldTimer);
     if (this.camTween) {
       this.camTween.kill();
@@ -2998,7 +2999,9 @@ export class ChessEngine {
     }
     if (this.camera) gsap.killTweensOf(this.camera.position);
     if (this.controls) gsap.killTweensOf(this.controls.target);
-    this.manualCameraOverride = true;
+    if (manualCamera) {
+      this.manualCameraOverride = true;
+    }
     if (
       this.cameraState === CAMERA_STATES.FOLLOW_FLIGHT ||
       this.cameraState === CAMERA_STATES.CAPTURE_IMPACT ||
@@ -3557,8 +3560,11 @@ export class ChessEngine {
     if (!this.manualCameraOverride) {
       this._tweenToPresetPose(this.cameraPreset, { duration: dur });
     } else if (this.controls && this.camera) {
-      const dx = nextArena.boardX - prevArena.boardX;
-      if (Math.abs(dx) > 1e-4) {
+      const targetX = nextArena.lookAt.x;
+      const targetZ = next ? this.controls.target.z : nextArena.lookAt.z;
+      const dxTarget = targetX - this.controls.target.x;
+      const dzTarget = targetZ - this.controls.target.z;
+      if (Math.abs(dxTarget) > 1e-4 || Math.abs(dzTarget) > 1e-4) {
         if (this.camTween) {
           this.camTween.kill();
           this.camTween = null;
@@ -3572,8 +3578,16 @@ export class ChessEngine {
           },
         });
         this.camTween
-          .to(this.camera.position, { x: `+=${dx}`, duration: dur, ease: 'power3.inOut' }, 0)
-          .to(this.controls.target, { x: `+=${dx}`, duration: dur, ease: 'power3.inOut' }, 0);
+          .to(
+            this.camera.position,
+            { x: `+=${dxTarget}`, z: `+=${dzTarget}`, duration: dur, ease: 'power3.inOut' },
+            0
+          )
+          .to(
+            this.controls.target,
+            { x: targetX, z: targetZ, duration: dur, ease: 'power3.inOut' },
+            0
+          );
       }
     }
   }
@@ -4019,6 +4033,7 @@ export class ChessEngine {
     this.controls?.dispose();
     window.removeEventListener('resize', this._onResize);
     window.removeEventListener('orientationchange', this._onOrientationChange);
+    document.removeEventListener('fullscreenchange', this._onOrientationChange);
     window.removeEventListener('pointermove', this._onPointerMove);
     this.renderer?.domElement?.removeEventListener('touchmove', this._onTouchMove);
     this.renderer?.domElement?.removeEventListener('pointerdown', this._onPointerDown, { capture: true });

@@ -559,7 +559,7 @@ button {
   position: absolute;
   inset: 0;
   z-index: 20;
-  pointer-events: none;
+  pointer-events: none !important;
   transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.32s ease;
 }
 
@@ -655,7 +655,7 @@ button {
   bottom: 18px;
   width: clamp(320px, 29.5vw, 420px);
   z-index: 20;
-  pointer-events: auto;
+  pointer-events: none;
   border-radius: 18px;
   background: linear-gradient(
     165deg,
@@ -676,6 +676,10 @@ button {
   scrollbar-width: thin;
   scrollbar-color: rgba(201, 163, 74, 0.3) transparent;
   opacity: 0;
+}
+
+.analytics-dock-shell.dock-active .analytics-panel {
+  pointer-events: auto;
 }
 
 .metric-label {

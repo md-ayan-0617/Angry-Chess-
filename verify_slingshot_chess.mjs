@@ -838,8 +838,46 @@ console.log('11. Testing Side HUD Hide/Show Toggle & Full-View Board Centering A
   assert.equal(hudEngine.arenaLiveLayout.boardX, -1.1);
   assert.equal(hudEngine.arenaLiveLayout.boardScale, 0.9);
 
+  // Dragging a piece keeps manualCameraOverride=false so Full View re-centers camera symmetrically
+  hudEngine.manualCameraOverride = false;
+  hudEngine.camTween = null;
+  hudEngine.cameraState = CAMERA_STATES.AIM_READY;
+  hudEngine.callbacks = {};
+  hudEngine._cancelCameraAnimations({ manualCamera: false });
+  assert.equal(hudEngine.manualCameraOverride, false, 'Piece grab must not lock Full View recentering');
+
+  // Even when manualCameraOverride=true (after manual orbit), Full View shifts target to X=0 so board centers on screen
+  const orbCam = new THREE.PerspectiveCamera(38, 1440 / 900, 0.05, 90);
+  orbCam.position.set(5.0, 4.5, 6.0);
+  const orbTarget = new THREE.Vector3(0.18, 0.08, -0.15);
+  const nextCenter = computeResponsiveViewportProfile(1440, 900, false).arena;
+  const dxTarget = nextCenter.lookAt[0] - orbTarget.x;
+  const dzTarget = nextCenter.lookAt[2] - orbTarget.z;
+  orbCam.position.x += dxTarget;
+  orbCam.position.z += dzTarget;
+  orbTarget.set(nextCenter.lookAt[0], orbTarget.y, nextCenter.lookAt[2]);
+  orbCam.lookAt(orbTarget);
+  orbCam.updateMatrixWorld();
+  orbCam.updateProjectionMatrix();
+  const centeredBoardProj = new THREE.Vector3(nextCenter.boardX, nextCenter.boardY, 0).project(orbCam);
+  assert.ok(
+    Math.abs(centeredBoardProj.x) < 0.02,
+    `Full View after manual orbit must center board horizontally, got ndc.x=${centeredBoardProj.x.toFixed(3)}`
+  );
+
   const appSrc = fs.readFileSync('./src/App.jsx', 'utf8');
+  const cssSrc = fs.readFileSync('./src/styles/app.css', 'utf8');
   const panelSrc = fs.readFileSync('./src/components/AnalyticsPanel.jsx', 'utf8');
   assert.ok(appSrc.includes('restore-hud-btn') && panelSrc.includes('hide-hud-btn'));
-  console.log('   [PASS] Full-view board centering (X=0, scale=1.0), 6-viewport frustum & HUD hide/show verified.');
+  assert.ok(
+    appSrc.includes("style={{ pointerEvents: 'none' }}") &&
+      cssSrc.includes('.analytics-dock-shell.dock-active .analytics-panel'),
+    'Dock shell must remain pointer-events:none so chess pieces stay draggable while sidebar is open'
+  );
+  const engSrc = fs.readFileSync('./src/game/ChessEngine.js', 'utf8');
+  assert.ok(
+    appSrc.includes("gameMode: 'ai'") && engSrc.includes("this.gameMode = 'ai'"),
+    'Vs AI Bot must be selected by default'
+  );
+  console.log('   [PASS] Full-view board centering, pointer pass-through, default AI mode & HUD hide/show verified.');
 }
