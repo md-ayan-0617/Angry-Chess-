@@ -207,6 +207,10 @@ export default function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key >= '1' && e.key <= '5') {
         engineRef.current?.setCameraPreset(Number(e.key));
+      } else if (e.key === '.' || e.code === 'NumpadDecimal') {
+        engineRef.current?.focusHoveredOrSelectedPiece();
+      } else if (e.key === 'Home') {
+        engineRef.current?.resetCamera();
       }
     };
     window.addEventListener('keydown', onKeyDown);

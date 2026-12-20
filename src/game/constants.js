@@ -185,6 +185,19 @@ export function computeMobilePerformanceProfile(isMobile, devicePixelRatio = 1) 
   };
 }
 
+export const BLENDER_CAMERA_LIMITS = {
+  dampingFactor: 0.06,
+  minPolarAngle: 0.05,
+  maxPolarAngle: Math.PI - 0.1,
+  arenaMinDistance: 0.85,
+  arenaMaxDistance: 24.0,
+  arenaMaxDistanceCompact: 26.0,
+  heroMinDistance: 1.0,
+  heroMaxDistance: 22.0,
+  panBoundsMin: [-6.5, -2.2, -6.5],
+  panBoundsMax: [6.5, 4.5, 6.5],
+};
+
 /**
  * Computes responsive vertical FOV, Hero 360 showcase pose, and Arena layout offsets
  * so the 608mm chessboard never clips horizontally on 360px–430px phones, landscape phones,
@@ -220,8 +233,8 @@ export function computeResponsiveViewportProfile(width, height) {
       boardScale: 0.84,
       viewOffsetXFrac: -0.2,
       viewOffsetYFrac: 0,
-      minDistance: 4.2,
-      maxDistance: 14.5,
+      minDistance: BLENDER_CAMERA_LIMITS.heroMinDistance,
+      maxDistance: BLENDER_CAMERA_LIMITS.heroMaxDistance,
     };
   } else if (isLandscapeShort) {
     hero = {
@@ -230,8 +243,8 @@ export function computeResponsiveViewportProfile(width, height) {
       boardScale: 0.76,
       viewOffsetXFrac: -0.22,
       viewOffsetYFrac: 0.04,
-      minDistance: 4.5,
-      maxDistance: 15.5,
+      minDistance: BLENDER_CAMERA_LIMITS.heroMinDistance,
+      maxDistance: BLENDER_CAMERA_LIMITS.heroMaxDistance,
     };
   } else if (isPhonePortrait) {
     hero = {
@@ -240,8 +253,8 @@ export function computeResponsiveViewportProfile(width, height) {
       boardScale: 0.64,
       viewOffsetXFrac: 0,
       viewOffsetYFrac: 0.17,
-      minDistance: 6.2,
-      maxDistance: 17.5,
+      minDistance: BLENDER_CAMERA_LIMITS.heroMinDistance,
+      maxDistance: BLENDER_CAMERA_LIMITS.heroMaxDistance,
     };
   } else {
     hero = {
@@ -250,8 +263,8 @@ export function computeResponsiveViewportProfile(width, height) {
       boardScale: 0.72,
       viewOffsetXFrac: 0,
       viewOffsetYFrac: 0.1,
-      minDistance: 5.0,
-      maxDistance: 16.0,
+      minDistance: BLENDER_CAMERA_LIMITS.heroMinDistance,
+      maxDistance: BLENDER_CAMERA_LIMITS.heroMaxDistance,
     };
   }
 
@@ -265,8 +278,8 @@ export function computeResponsiveViewportProfile(width, height) {
       lookAt: [0.18, 0.08, -0.15],
       viewOffsetXFrac: 0,
       viewOffsetYFrac: 0,
-      minDistance: 2.6,
-      maxDistance: 14.5,
+      minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+      maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistance,
       presetSideDist: 8.65,
       presetSideHeight: 2.75,
       presetTopHeight: 8.65,
@@ -283,8 +296,8 @@ export function computeResponsiveViewportProfile(width, height) {
       lookAt: [-0.15, 0.08, -0.15],
       viewOffsetXFrac: 0,
       viewOffsetYFrac: 0,
-      minDistance: 3.2,
-      maxDistance: 14.5,
+      minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+      maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
       presetSideDist: 7.65,
       presetSideHeight: 2.55,
       presetTopHeight: 8.4,
@@ -301,8 +314,8 @@ export function computeResponsiveViewportProfile(width, height) {
       lookAt: [0.0, 0.0, -0.1],
       viewOffsetXFrac: 0,
       viewOffsetYFrac: 0.1,
-      minDistance: 4.5,
-      maxDistance: 17.5,
+      minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+      maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
       presetSideDist: 11.4,
       presetSideHeight: 3.9,
       presetTopHeight: 11.5,
@@ -319,8 +332,8 @@ export function computeResponsiveViewportProfile(width, height) {
       lookAt: [0.0, 0.0, -0.15],
       viewOffsetXFrac: 0,
       viewOffsetYFrac: 0.055,
-      minDistance: 3.6,
-      maxDistance: 15.5,
+      minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+      maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
       presetSideDist: 10.4,
       presetSideHeight: 3.35,
       presetTopHeight: 9.8,

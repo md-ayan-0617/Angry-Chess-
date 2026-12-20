@@ -48,15 +48,15 @@ const INFO_CONTENT = {
         body: 'Hover any legal piece on your side until its gold rim glows. Click or touch and drag backward opposite the square you want to reach — pulling farther adds throw distance across 1–10 squares. Drag empty space outside pieces to gently orbit and zoom.',
       },
       {
-        heading: '5 Camera Angles & Recovery',
-        body: 'Press Keys 1–5 (or click the Camera panel buttons) to switch between 3/4 Slingshot, Overhead (~83°), Behind-Piece Aim, Broadcast Side, and Dynamic Follow views. Release inside the center deadzone to cancel safely without throwing.',
+        heading: 'Blender-Style Camera Navigation',
+        body: 'Drag empty space or middle-mouse drag to orbit 360° freely. Right-click drag or Shift+Drag (2-finger drag on touch) pans anywhere across the board. Pinch or scroll to zoom right up to fine piece carvings, and double-click a piece (or press .) to focus directly on it; double-click empty space to reset.',
       },
     ],
     specs: [
       { title: '~28% Pull', label: 'Roughly 3 Squares Forward' },
-      { title: 'Keys 1–5', label: 'Switch 5 Smooth Camera Views' },
-      { title: 'Stockfish WASM', label: 'Easy / Medium / Hard AI Opponent' },
-      { title: 'Orbit & Zoom', label: 'Drag Empty Space to Inspect' },
+      { title: 'Orbit & Pan', label: 'Drag / Right-Drag / Shift+Drag' },
+      { title: 'Dbl-Click / .', label: 'Focus Any Piece (Space Resets)' },
+      { title: 'Pinch / Wheel', label: 'Smooth Macro Detail Zoom' },
     ],
   },
 };

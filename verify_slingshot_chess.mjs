@@ -5,9 +5,11 @@ import { Chess } from 'chess.js';
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import {
+  BLENDER_CAMERA_LIMITS,
   BOARD_SURFACE_Y,
   BOARD_WIDTH,
   CAMERA_PRESETS,
+  CAMERA_STATES,
   GRAVITY_Y,
   MAX_PULL_DISTANCE,
   MAX_THROW_SQUARES,
@@ -697,4 +699,63 @@ console.log('9. Testing 2-Strike Rule (Grace Forgiveness, Case A Ray Clamp, Case
   mockEngine.settleTimeline?.kill();
 
   console.log('   [PASS] 2-strike forgiveness, Case A ray clamping, Case B closest legal move & 0-move fallback verified.');
+}
+
+console.log('10. Testing Blender-Style Orbit/Pan/Zoom, Instant Override, Dbl-Click Focus & Touch/CSS Separation...');
+{
+  assert.equal(BLENDER_CAMERA_LIMITS.dampingFactor, 0.06);
+  assert.equal(BLENDER_CAMERA_LIMITS.minPolarAngle, 0.05);
+  assert.equal(BLENDER_CAMERA_LIMITS.maxPolarAngle, Math.PI - 0.1);
+
+  const desk = computeResponsiveViewportProfile(1440, 900);
+  const phone = computeResponsiveViewportProfile(390, 844);
+  assert.ok(desk.arena.minDistance <= 1.0 && phone.arena.minDistance <= 1.0, 'Must allow close macro zoom');
+  assert.ok(desk.arena.maxDistance >= 24 && phone.arena.maxDistance >= 24, 'Must allow generous overview pull-back');
+
+  const { ChessEngine } = await import('./src/game/ChessEngine.js');
+  const camEngine = Object.create(ChessEngine.prototype);
+  let killed = false;
+  camEngine.camTween = { kill: () => { killed = true; } };
+  camEngine.cameraState = CAMERA_STATES.FOLLOW_FLIGHT;
+  camEngine.arenaActive = true;
+  camEngine.manualCameraOverride = false;
+  camEngine.camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.05, 90);
+  camEngine.camera.position.set(0, 5, 8);
+  camEngine.controls = {
+    target: new THREE.Vector3(0, 0, 0),
+    minPolarAngle: BLENDER_CAMERA_LIMITS.minPolarAngle,
+    maxPolarAngle: BLENDER_CAMERA_LIMITS.maxPolarAngle,
+    enablePan: true,
+    update: () => {},
+  };
+  camEngine.renderer = { domElement: { clientHeight: 800 } };
+  camEngine.callbacks = { onCameraStateChange: () => {} };
+
+  // Instant takeover kills GSAP tween & stops Preset 5 Follow fight
+  camEngine._cancelCameraAnimations();
+  assert.equal(killed, true, 'Manual orbit/zoom must kill active camTween immediately');
+  assert.equal(camEngine.camTween, null);
+  assert.equal(camEngine.manualCameraOverride, true);
+  assert.equal(camEngine.cameraState, CAMERA_STATES.AIM_READY);
+
+  // Orbit & pan move target/position cleanly within pan bounds
+  const prevDist = camEngine.camera.position.distanceTo(camEngine.controls.target);
+  camEngine._orbitCameraByAngles(0.5, -0.15);
+  const newDist = camEngine.camera.position.distanceTo(camEngine.controls.target);
+  assert.ok(Math.abs(newDist - prevDist) < 1e-4, 'Orbit must preserve radius around target');
+
+  camEngine.camera.updateMatrixWorld();
+  camEngine._panCameraByScreenPixels(60, 40);
+  assert.ok(camEngine.controls.target.length() > 0.01, 'Pan must move target smoothly across scene');
+
+  camEngine.controls.target.set(99, 99, 99);
+  camEngine._clampCameraTarget();
+  assert.ok(camEngine.controls.target.x <= BLENDER_CAMERA_LIMITS.panBoundsMax[0]);
+
+  const engineSrc = fs.readFileSync('./src/game/ChessEngine.js', 'utf8');
+  const cssSrc = fs.readFileSync('./src/styles/app.css', 'utf8');
+  assert.ok(engineSrc.includes('MIDDLE: THREE.MOUSE.ROTATE') && engineSrc.includes('RIGHT: THREE.MOUSE.PAN'));
+  assert.ok(engineSrc.includes('TWO: THREE.TOUCH.DOLLY_PAN') && engineSrc.includes('dblclick'));
+  assert.ok(cssSrc.includes('touch-action: none') && cssSrc.includes('overscroll-behavior: none'));
+  console.log('   [PASS] Blender 360 orbit, free pan, macro zoom, dbl-click focus & instant manual takeover verified.');
 }

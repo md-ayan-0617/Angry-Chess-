@@ -5,6 +5,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Chess } from 'chess.js';
 import gsap from 'gsap';
 import {
+  BLENDER_CAMERA_LIMITS,
   BOARD_HALF_FIELD,
   BOARD_SURFACE_Y,
   BOARD_WIDTH,
@@ -132,6 +133,7 @@ export class ChessEngine {
     this.cameraState = CAMERA_STATES.HERO_IDLE;
     this.cameraPreset = 1; // 1..5 switchable camera presets
     this.camTween = null;
+    this.manualCameraOverride = false;
     this.focusSquare = 'e2';
     this.impactHoldTimer = null;
     this.heroIdleTimer = null;
@@ -256,16 +258,29 @@ export class ChessEngine {
 
     const heroDefault = this._getHeroDefaultPose();
     const profile = this._getViewportProfile();
-    this.camera = new THREE.PerspectiveCamera(profile.fov, width / height, 0.1, 80);
+    this.camera = new THREE.PerspectiveCamera(profile.fov, width / height, 0.05, 90);
     this.camera.position.copy(heroDefault.pos);
     this._applyCameraViewOffset(heroDefault.viewOffsetXFrac, heroDefault.viewOffsetYFrac);
     this.camera.lookAt(heroDefault.target);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.075;
-    this.controls.enablePan = false;
+    this.controls.dampingFactor = BLENDER_CAMERA_LIMITS.dampingFactor;
+    this.controls.enablePan = true;
+    this.controls.screenSpacePanning = true;
+    this.controls.panSpeed = 0.88;
+    this.controls.rotateSpeed = 0.86;
+    this.controls.zoomSpeed = 1.0;
     this.controls.enableZoom = true;
+    this.controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.ROTATE,
+      RIGHT: THREE.MOUSE.PAN,
+    };
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
     this.controls.target.copy(heroDefault.target);
     this._applyControlsProfile('hero');
     this.controls.enabled = true;
@@ -273,15 +288,18 @@ export class ChessEngine {
     this.controls.update();
 
     this.controls.addEventListener('start', () => {
-      if (this.camTween) {
-        this.camTween.kill();
-        this.camTween = null;
-      }
+      this._cancelCameraAnimations();
       if (!this.arenaActive && this.scrollProgress <= this.heroThreshold) {
         this.heroUserDragging = true;
         this.controls.autoRotate = false;
         clearTimeout(this.heroIdleTimer);
         if (this.renderer?.domElement) this.renderer.domElement.style.cursor = 'grabbing';
+      }
+    });
+
+    this.controls.addEventListener('change', () => {
+      if (!this.camTween && this.controls?.target) {
+        this._clampCameraTarget();
       }
     });
 
@@ -599,28 +617,43 @@ export class ChessEngine {
         this.controls.enableZoom = true;
       }
 
+      // Secondary finger touches or right/middle/Shift/Ctrl/Alt/Meta clicks always belong to Blender camera orbit/pan
+      const isModifierOrAuxClick =
+        e.pointerType !== 'touch' &&
+        (e.button !== 0 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey);
+      const isMultiTouch = e.pointerType === 'touch' && !e.isPrimary;
+      if (isModifierOrAuxClick || isMultiTouch) {
+        this._cancelCameraAnimations();
+        if (this.controls) {
+          this.controls.enabled =
+            this.arenaActive || (!this.arenaActive && this.scrollProgress <= this.heroThreshold);
+        }
+        return;
+      }
+
       if (!this.arenaActive) {
-        // Hero 360 showcase: OrbitControls handles rotation & pinch zoom
+        // Hero 360 showcase: OrbitControls handles orbit, pan & pinch zoom
+        this._cancelCameraAnimations();
         return;
       }
 
       this.soundEngine?.ensureContext();
 
       if (!this._canInteract()) {
+        this._cancelCameraAnimations();
+        if (this.controls) this.controls.enabled = true;
         return;
       }
 
       if (this.gameMode === 'TOTAL_ANGRY') {
         const cEntry = this._findChaosEntryAtPointer(e);
         if (!cEntry) {
+          this._cancelCameraAnimations();
           this.controls.enabled = true;
           return;
         }
         this.controls.enabled = false;
-        if (this.camTween) {
-          this.camTween.kill();
-          this.camTween = null;
-        }
+        this._cancelCameraAnimations();
         this.isDragging = true;
         this.dragChaosEntry = cEntry;
         this.focusSquare = cEntry.square || 'e4';
@@ -644,15 +677,13 @@ export class ChessEngine {
 
       const targetSq = this._findLegalPieceAtPointer(e);
       if (!targetSq) {
+        this._cancelCameraAnimations();
         this.controls.enabled = true;
         return;
       }
 
       this.controls.enabled = false;
-      if (this.camTween) {
-        this.camTween.kill();
-        this.camTween = null;
-      }
+      this._cancelCameraAnimations();
       this.isDragging = true;
       this.dragOriginSquare = targetSq;
       this.focusSquare = targetSq;
@@ -671,23 +702,83 @@ export class ChessEngine {
 
     this._onWheelCapture = (e) => {
       if (!this.controls || !this.controls.enabled) return;
-      // Pinch-to-zoom (ctrlKey on trackpads) or Cmd/Ctrl/Alt/Shift+Scroll zooms 3D view;
-      // plain vertical scroll passes straight to GSAP ScrollTrigger!
-      const zoomIntent = Boolean(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey);
-      this.controls.enableZoom = zoomIntent;
-      if (zoomIntent && !this.arenaActive && this.scrollProgress <= this.heroThreshold) {
-        this._pauseHeroAutoRotateAndScheduleResume();
+      const inHero = !this.arenaActive && this.scrollProgress <= this.heroThreshold;
+      const zoomModifier = Boolean(e.ctrlKey || e.altKey || e.metaKey);
+
+      if (inHero) {
+        if (zoomModifier) {
+          this._cancelCameraAnimations();
+          this._pauseHeroAutoRotateAndScheduleResume();
+          this.controls.enableZoom = true;
+          if (e.cancelable) e.preventDefault();
+        } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+          if (e.cancelable) e.preventDefault();
+          this.controls.enableZoom = false;
+        } else {
+          this.controls.enableZoom = false;
+        }
+        return;
       }
+
+      if (!this.arenaActive) return;
+
+      this._cancelCameraAnimations();
+      if (e.cancelable) e.preventDefault();
+
+      if (e.ctrlKey || e.metaKey) {
+        this.controls.enableZoom = true;
+        return;
+      }
+
+      const absX = Math.abs(e.deltaX);
+      const absY = Math.abs(e.deltaY);
+
+      // Shift + wheel/trackpad swipe -> smooth Blender pan across board
+      if (e.shiftKey) {
+        this.controls.enableZoom = false;
+        this._panCameraByScreenPixels(-e.deltaX * 0.65, -e.deltaY * 0.65);
+        return;
+      }
+
+      // 2-finger angled/horizontal Mac trackpad drag -> smooth Blender 360° orbit
+      if (absX >= 2.5 && absX >= absY * 0.35) {
+        this.controls.enableZoom = false;
+        this._orbitCameraByAngles(-e.deltaX * 0.0055, -e.deltaY * 0.0045);
+        return;
+      }
+
+      // Vertical mouse wheel / vertical trackpad pinch -> smooth detail zoom
+      this.controls.enableZoom = true;
     };
 
     this._onPointerUp = (e) => {
       if (!this.isDragging) return;
       this.isDragging = false;
-      this.controls.enabled = this.arenaActive && !this.flightState;
+      this.controls.enabled =
+        this.arenaActive || (!this.arenaActive && this.scrollProgress <= this.heroThreshold);
       this.renderer.domElement.releasePointerCapture?.(e.pointerId);
       this.renderer.domElement.style.cursor = 'default';
       this.callbacks.onDragChange?.(false);
       this._releaseSlingshot();
+    };
+
+    this._onContextMenu = (e) => {
+      e.preventDefault();
+    };
+
+    this._onDblClick = (e) => {
+      if (!this.ready || this.isDragging || this.pendingPromotion || this.isRestoring) return;
+      const inHero = !this.arenaActive && this.scrollProgress <= this.heroThreshold;
+      if (!this.arenaActive && !inHero) return;
+
+      const hitEntry = this._findAnyPieceEntryAtPointer(e);
+      if (hitEntry) {
+        this.focusPieceEntry(hitEntry);
+      } else if (this.arenaActive) {
+        this.resetCamera();
+      } else {
+        this.resetHeroView();
+      }
     };
 
     window.addEventListener('resize', this._onResize);
@@ -695,7 +786,9 @@ export class ChessEngine {
     window.addEventListener('pointermove', this._onPointerMove);
     this.renderer.domElement.addEventListener('pointerdown', this._onPointerDown, { capture: true });
     this.renderer.domElement.addEventListener('touchmove', this._onTouchMove, { passive: false });
-    this.renderer.domElement.addEventListener('wheel', this._onWheelCapture, { capture: true, passive: true });
+    this.renderer.domElement.addEventListener('wheel', this._onWheelCapture, { capture: true, passive: false });
+    this.renderer.domElement.addEventListener('contextmenu', this._onContextMenu);
+    this.renderer.domElement.addEventListener('dblclick', this._onDblClick);
     window.addEventListener('pointerup', this._onPointerUp);
     window.addEventListener('pointercancel', this._onPointerUp);
   }
@@ -902,6 +995,55 @@ export class ChessEngine {
     return this.boardRotatorGroup.worldToLocal(hitWorld);
   }
 
+  _findEntryFromPointer(e, candidates, fallbackRadius = 0.34, useBodyPos = false) {
+    if (!candidates || candidates.length === 0) return null;
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -(((e.clientY - rect.top) / rect.height) * 2 - 1)
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+
+    const hits = this.raycaster.intersectObjects(
+      candidates.map((p) => p.mesh),
+      true
+    );
+    if (hits.length > 0) {
+      let obj = hits[0].object;
+      while (obj && obj.parent !== this.piecesGroup && obj.parent !== this.knockbackGroup) {
+        obj = obj.parent;
+      }
+      const found = candidates.find((p) => p.mesh === obj);
+      if (found) return found;
+    }
+
+    if (fallbackRadius <= 0) return null;
+    const localHit = this._raycastBoardLocal(e, 0.12);
+    if (!localHit) return null;
+    let best = null;
+    let bestDist = fallbackRadius;
+    for (const item of candidates) {
+      let px;
+      let pz;
+      if (useBodyPos && item.body) {
+        const bp = item.body.translation();
+        px = bp.x;
+        pz = bp.z;
+      } else {
+        const xz = squareToWorldXZ(item.square);
+        px = xz.x;
+        pz = xz.z;
+      }
+      const d = Math.hypot(localHit.x - px, localHit.z - pz);
+      if (d < bestDist) {
+        bestDist = d;
+        best = item;
+      }
+    }
+    return best;
+  }
+
   _findLegalPieceAtPointer(e) {
     const turn = this.chess.turn();
     const legalPieces = [];
@@ -910,79 +1052,24 @@ export class ChessEngine {
         legalPieces.push(entry);
       }
     }
-
-    // 1. Direct mesh intersection first (tall kings/queens/knights feel natural to click)
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -(((e.clientY - rect.top) / rect.height) * 2 - 1)
-    );
-    this.raycaster.setFromCamera(ndc, this.camera);
-
-    const hits = this.raycaster.intersectObjects(
-      legalPieces.map((p) => p.mesh),
-      true
-    );
-    if (hits.length > 0) {
-      let obj = hits[0].object;
-      while (obj && obj.parent !== this.piecesGroup) obj = obj.parent;
-      const found = legalPieces.find((p) => p.mesh === obj);
-      if (found) return found.square;
-    }
-
-    // 2. Fallback board-plane proximity radius around square base
-    const localHit = this._raycastBoardLocal(e, 0.12);
-    if (!localHit) return null;
-    let bestSq = null;
-    let bestDist = 0.34;
-    for (const entry of legalPieces) {
-      const xz = squareToWorldXZ(entry.square);
-      const d = Math.hypot(localHit.x - xz.x, localHit.z - xz.z);
-      if (d < bestDist) {
-        bestDist = d;
-        bestSq = entry.square;
-      }
-    }
-    return bestSq;
+    const found = this._findEntryFromPointer(e, legalPieces, 0.34, false);
+    return found ? found.square : null;
   }
 
   _findChaosEntryAtPointer(e) {
     const activeEntries = this.chaosEntries.filter(
       (c) => c.mesh.visible && c.body.translation().y > -1.8
     );
-    if (activeEntries.length === 0) return null;
+    return this._findEntryFromPointer(e, activeEntries, 0.36, true);
+  }
 
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -(((e.clientY - rect.top) / rect.height) * 2 - 1)
-    );
-    this.raycaster.setFromCamera(ndc, this.camera);
-
-    const hits = this.raycaster.intersectObjects(
-      activeEntries.map((p) => p.mesh),
-      true
-    );
-    if (hits.length > 0) {
-      let obj = hits[0].object;
-      while (obj && obj.parent !== this.piecesGroup) obj = obj.parent;
-      const found = activeEntries.find((p) => p.mesh === obj);
-      if (found) return found;
+  _findAnyPieceEntryAtPointer(e) {
+    if (this.gameMode === 'TOTAL_ANGRY') {
+      const visibleChaos = this.chaosEntries.filter((c) => c.mesh.visible);
+      return this._findEntryFromPointer(e, visibleChaos, 0.34, true);
     }
-
-    const localHit = this._raycastBoardLocal(e, 0.12);
-    if (!localHit) return null;
-    let best = null;
-    let bestDist = 0.36;
-    for (const c of activeEntries) {
-      const p = c.body.translation();
-      const d = Math.hypot(localHit.x - p.x, localHit.z - p.z);
-      if (d < bestDist) {
-        bestDist = d;
-        best = c;
-      }
-    }
-    return best;
+    const allPieces = Array.from(this.pieceMeshesBySquare.values()).filter((p) => p.mesh.visible);
+    return this._findEntryFromPointer(e, allPieces, 0.32, false);
   }
 
   _updateHoverFromPointer(e) {
@@ -1537,6 +1624,7 @@ export class ChessEngine {
     const ballistic = computeBallisticForDisplacement(startPos, destPos, entry.type);
 
     clearTimeout(this.impactHoldTimer);
+    this.manualCameraOverride = false;
     if (this.cameraPreset === 5 && this.camTween) {
       this.camTween.kill();
       this.camTween = null;
@@ -2887,12 +2975,156 @@ export class ChessEngine {
     };
   }
 
+  _cancelCameraAnimations() {
+    clearTimeout(this.impactHoldTimer);
+    if (this.camTween) {
+      this.camTween.kill();
+      this.camTween = null;
+    }
+    if (this.camera) gsap.killTweensOf(this.camera.position);
+    if (this.controls) gsap.killTweensOf(this.controls.target);
+    this.manualCameraOverride = true;
+    if (
+      this.cameraState === CAMERA_STATES.FOLLOW_FLIGHT ||
+      this.cameraState === CAMERA_STATES.CAPTURE_IMPACT ||
+      this.cameraState === CAMERA_STATES.RETURN_TO_AIM
+    ) {
+      this.cameraState = this.arenaActive ? CAMERA_STATES.AIM_READY : this.cameraState;
+      this.callbacks.onCameraStateChange?.(this.cameraState);
+    }
+  }
+
+  _clampCameraTarget() {
+    if (!this.controls?.target) return;
+    const [minX, minY, minZ] = BLENDER_CAMERA_LIMITS.panBoundsMin;
+    const [maxX, maxY, maxZ] = BLENDER_CAMERA_LIMITS.panBoundsMax;
+    const oldTarget = this.controls.target.clone();
+    this.controls.target.x = THREE.MathUtils.clamp(this.controls.target.x, minX, maxX);
+    this.controls.target.y = THREE.MathUtils.clamp(this.controls.target.y, minY, maxY);
+    this.controls.target.z = THREE.MathUtils.clamp(this.controls.target.z, minZ, maxZ);
+    const delta = this.controls.target.clone().sub(oldTarget);
+    if (delta.lengthSq() > 1e-8) {
+      this.camera.position.add(delta);
+    }
+  }
+
+  _orbitCameraByAngles(dTheta, dPhi) {
+    if (!this.controls || !this.camera) return;
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const sph = new THREE.Spherical().setFromVector3(offset);
+    sph.theta += dTheta;
+    sph.phi = THREE.MathUtils.clamp(
+      sph.phi + dPhi,
+      this.controls.minPolarAngle,
+      this.controls.maxPolarAngle
+    );
+    sph.makeSafe();
+    this.camera.position.copy(this.controls.target).add(new THREE.Vector3().setFromSpherical(sph));
+    this.controls.update();
+  }
+
+  _panCameraByScreenPixels(dxPx, dyPx) {
+    if (!this.controls || !this.camera || !this.controls.enablePan) return;
+    const elH = Math.max(this.renderer?.domElement?.clientHeight || window.innerHeight, 1);
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const targetDist = offset.length() * Math.tan(((this.camera.fov / 2) * Math.PI) / 180);
+    const scale = (2 * targetDist) / elH;
+
+    const panOffset = new THREE.Vector3();
+    const m = this.camera.matrix;
+    const vRight = new THREE.Vector3().setFromMatrixColumn(m, 0);
+    const vUp = new THREE.Vector3().setFromMatrixColumn(m, 1);
+
+    panOffset.addScaledVector(vRight, -dxPx * scale);
+    panOffset.addScaledVector(vUp, dyPx * scale);
+
+    this.camera.position.add(panOffset);
+    this.controls.target.add(panOffset);
+    this._clampCameraTarget();
+    this.controls.update();
+  }
+
+  focusPieceEntry(entry) {
+    if (!entry?.mesh || !this.controls || !this.camera) return;
+    this._cancelCameraAnimations();
+    this.manualCameraOverride = true;
+    const inHero = !this.arenaActive && this.scrollProgress <= this.heroThreshold;
+    if (inHero) this._pauseHeroAutoRotateAndScheduleResume(3500);
+
+    const box = new THREE.Box3().setFromObject(entry.mesh);
+    const center = new THREE.Vector3();
+    if (!box.isEmpty()) {
+      box.getCenter(center);
+      center.y += (box.max.y - box.min.y) * 0.08;
+    } else {
+      entry.mesh.getWorldPosition(center);
+      center.y += 0.25;
+    }
+
+    const curOffset = this.camera.position.clone().sub(this.controls.target);
+    const curDist = Math.max(curOffset.length(), this.controls.minDistance);
+    const focusDist = THREE.MathUtils.clamp(
+      curDist * 0.55,
+      Math.max(this.controls.minDistance, 1.35),
+      2.65
+    );
+    const viewDir = curDist > 1e-4 ? curOffset.normalize() : new THREE.Vector3(0.4, 0.5, 0.75).normalize();
+    const destPos = center.clone().addScaledVector(viewDir, focusDist);
+    const dur = this.reducedMotion ? 0.14 : 0.56;
+
+    this.controls.enabled = true;
+    this.camTween = gsap.timeline({
+      onUpdate: () => this.controls.update(),
+      onComplete: () => {
+        this.camTween = null;
+      },
+    });
+    this.camTween
+      .to(this.camera.position, {
+        x: destPos.x,
+        y: destPos.y,
+        z: destPos.z,
+        duration: dur,
+        ease: 'power3.out',
+      }, 0)
+      .to(this.controls.target, {
+        x: center.x,
+        y: center.y,
+        z: center.z,
+        duration: dur,
+        ease: 'power3.out',
+      }, 0);
+
+    const side = entry.color === 'w' ? 'White' : 'Black';
+    const label = PIECE_NAMES[entry.type] || 'Piece';
+    const sqText = entry.square ? ` (${entry.square})` : '';
+    this.callbacks.onToast?.({
+      type: 'info',
+      text: `Focused ${side} ${label}${sqText} · Orbit freely or dbl-click space to reset`,
+    });
+  }
+
+  focusHoveredOrSelectedPiece() {
+    if (!this.ready) return;
+    const sq = this.dragOriginSquare || this.hoveredSquare || this.focusSquare || this._resolveFocusSquare();
+    const entry = sq ? this.pieceMeshesBySquare.get(sq) : null;
+    if (entry?.mesh?.visible) {
+      this.focusPieceEntry(entry);
+    } else if (this.arenaActive) {
+      this.resetCamera();
+    } else {
+      this.resetHeroView();
+    }
+  }
+
   _tweenToPresetPose(presetId, { duration = 0.85 } = {}) {
     if (!this.controls || !this.arenaActive) return;
     if (this.camTween) {
       this.camTween.kill();
       this.camTween = null;
     }
+    gsap.killTweensOf(this.camera.position);
+    gsap.killTweensOf(this.controls.target);
 
     const { pos, target } = this._getPresetPose(presetId);
     const tweenDur = this.reducedMotion ? 0.16 : duration;
@@ -2923,6 +3155,7 @@ export class ChessEngine {
   setCameraPreset(presetId) {
     const id = Math.max(1, Math.min(5, Number(presetId) || 1));
     this.cameraPreset = id;
+    this.manualCameraOverride = false;
     clearTimeout(this.impactHoldTimer);
     if (this.arenaActive) {
       this.controls.enabled = !this.isDragging;
@@ -2934,6 +3167,7 @@ export class ChessEngine {
 
   resetCamera() {
     if (!this.arenaActive) return;
+    this.manualCameraOverride = false;
     clearTimeout(this.impactHoldTimer);
     this.cameraState = CAMERA_STATES.AIM_READY;
     this.controls.enabled = true;
@@ -2977,19 +3211,20 @@ export class ChessEngine {
   _applyControlsProfile(mode) {
     if (!this.controls) return;
     const profile = this._getViewportProfile();
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = BLENDER_CAMERA_LIMITS.dampingFactor;
+    this.controls.enablePan = true;
+    this.controls.screenSpacePanning = true;
+    this.controls.minPolarAngle = BLENDER_CAMERA_LIMITS.minPolarAngle;
+    this.controls.maxPolarAngle = BLENDER_CAMERA_LIMITS.maxPolarAngle;
+
     if (mode === 'hero') {
       this.controls.minDistance = profile.hero.minDistance;
       this.controls.maxDistance = profile.hero.maxDistance;
-      this.controls.minPolarAngle = 0.14;
-      this.controls.maxPolarAngle = Math.PI * 0.47;
-      this.controls.dampingFactor = 0.075;
       this.controls.autoRotateSpeed = 0.65;
     } else {
       this.controls.minDistance = profile.arena.minDistance;
       this.controls.maxDistance = profile.arena.maxDistance;
-      this.controls.minPolarAngle = 0.08;
-      this.controls.maxPolarAngle = Math.PI * 0.485;
-      this.controls.dampingFactor = 0.08;
       this.controls.autoRotate = false;
     }
   }
@@ -3208,6 +3443,7 @@ export class ChessEngine {
       this.arenaActive = nowArena;
       if (nowArena) {
         this.cameraState = CAMERA_STATES.AIM_READY;
+        this.manualCameraOverride = false;
         const arena = this._getArenaLayoutOffsets();
         this._applyControlsProfile('arena');
         this._applyCameraViewOffset(arena.viewOffsetXFrac, arena.viewOffsetYFrac);
@@ -3380,9 +3616,10 @@ export class ChessEngine {
     this.boardStageGroup.rotation.set(0, 0, 0);
     this.boardStageGroup.scale.setScalar(arena.boardScale);
 
-    // Preset 5 (Dynamic Follow View) tracks flight & holds capture impact
+    // Preset 5 (Dynamic Follow View) tracks flight & holds capture impact unless user manually overrode
     const followActive =
       this.cameraPreset === 5 &&
+      !this.manualCameraOverride &&
       ((this.cameraState === CAMERA_STATES.FOLLOW_FLIGHT && this.flightState) ||
         this.cameraState === CAMERA_STATES.CAPTURE_IMPACT);
 
@@ -3683,6 +3920,8 @@ export class ChessEngine {
     this.renderer?.domElement?.removeEventListener('touchmove', this._onTouchMove);
     this.renderer?.domElement?.removeEventListener('pointerdown', this._onPointerDown, { capture: true });
     this.renderer?.domElement?.removeEventListener('wheel', this._onWheelCapture, { capture: true });
+    this.renderer?.domElement?.removeEventListener('contextmenu', this._onContextMenu);
+    this.renderer?.domElement?.removeEventListener('dblclick', this._onDblClick);
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerUp);
 

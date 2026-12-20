@@ -82,7 +82,7 @@ export function HeroSection({
         style={{ pointerEvents: arenaActive ? 'none' : 'auto' }}
       >
         <div className="hero-orbit-hint">
-          Drag to rotate · Pinch or +/− to zoom
+          Drag to orbit · Right/Shift+Drag to pan · Pinch or +/− to zoom
         </div>
         <div className="hero-orbit-controls" role="group" aria-label="Hero 3D view controls">
           <button
