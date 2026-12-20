@@ -68,6 +68,16 @@ export default function App() {
     reason: '',
   });
 
+  const [aimDifficulty, setAimDifficulty] = useState(() => {
+    if (typeof window === 'undefined') return 'EASY';
+    try {
+      return window.localStorage.getItem('angry_chess_aim_difficulty') === 'HARD' ? 'HARD' : 'EASY';
+    } catch {
+      return 'EASY';
+    }
+  });
+  const initialAimDifficultyRef = useRef(aimDifficulty);
+
   const [match, setMatch] = useState({
     turn: 'w',
     status: 'In Play',
@@ -79,6 +89,7 @@ export default function App() {
     chaosKnockdowns: 0,
     chaosShotCount: 0,
     botDifficulty: 'medium',
+    aimDifficulty,
     botThinking: false,
     aiEngineLabel: 'Stockfish 19 WASM',
     cameraPreset: 1,
@@ -129,6 +140,7 @@ export default function App() {
     const engine = new ChessEngine(canvasHostRef.current, {
       soundEngine,
       reducedMotion,
+      initialAimDifficulty: initialAimDifficultyRef.current,
       callbacks: {
         onReady: () => setAssetsReady(true),
         onArenaActiveChange: (active) => setArenaActive(active),
@@ -170,6 +182,19 @@ export default function App() {
       engineRef.current.setReducedMotion(reducedMotion);
     }
   }, [reducedMotion]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('angry_chess_aim_difficulty', aimDifficulty);
+    } catch {
+      // Ignore storage access restrictions
+    }
+    engineRef.current?.setAimDifficulty(aimDifficulty);
+  }, [aimDifficulty]);
+
+  const handleSetAimDifficulty = useCallback((mode) => {
+    setAimDifficulty(mode === 'HARD' ? 'HARD' : 'EASY');
+  }, []);
 
   // Keyboard shortcuts 1-5 switch camera presets cleanly when Arena is active
   useEffect(() => {
@@ -481,10 +506,12 @@ export default function App() {
               telemetry={telemetry}
               muted={muted}
               reducedMotion={reducedMotion}
+              aimDifficulty={aimDifficulty}
               compactLayout={compactLayout}
               isLandscapeShort={viewportProfile.isLandscapeShort}
               onSetGameMode={(m) => engineRef.current?.setGameMode(m)}
               onSetBotDifficulty={(d) => engineRef.current?.setBotDifficulty(d)}
+              onSetAimDifficulty={handleSetAimDifficulty}
               onToggleTotalAngry={handleToggleTotalAngry}
               onResetChaos={handleResetChaos}
               onSetCameraPreset={(id) => engineRef.current?.setCameraPreset(id)}

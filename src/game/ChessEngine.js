@@ -25,8 +25,8 @@ import {
   computeResponsiveViewportProfile,
   squareToWorldXZ,
   worldXZToSquare,
-} from './constants';
-import { ChessBotEngine } from './chessAI';
+} from './constants.js';
+import { ChessBotEngine } from './chessAI.js';
 
 const PIECE_ASSET_KEYS = [
   'light_king',
@@ -96,11 +96,12 @@ function createStudioEnvironmentTexture(renderer) {
 }
 
 export class ChessEngine {
-  constructor(container, { soundEngine, callbacks, reducedMotion = false }) {
+  constructor(container, { soundEngine, callbacks, reducedMotion = false, initialAimDifficulty = 'EASY' }) {
     this.container = container;
     this.soundEngine = soundEngine;
     this.callbacks = callbacks || {};
     this.reducedMotion = reducedMotion;
+    this.aimDifficulty = initialAimDifficulty === 'HARD' ? 'HARD' : 'EASY';
 
     this.disposed = false;
     this.ready = false;
@@ -373,6 +374,17 @@ export class ChessEngine {
     this.tetherLine.frustumCulled = false;
     this.tetherLine.visible = false;
     this.aimGroup.add(this.tetherLine);
+
+    // Elastic 3D pull-back rubber band tension strap (visible in both EASY & HARD)
+    const bandGeo = new THREE.CylinderGeometry(0.018, 0.028, 1, 10);
+    this.tetherBandMat = new THREE.MeshBasicMaterial({
+      color: 0xe0c378,
+      transparent: true,
+      opacity: 0.78,
+    });
+    this.tetherBandMesh = new THREE.Mesh(bandGeo, this.tetherBandMat);
+    this.tetherBandMesh.visible = false;
+    this.aimGroup.add(this.tetherBandMesh);
 
     // 5. Dotted Parabolic Trajectory Preview Arc
     this.trajectoryDots = [];
@@ -928,7 +940,7 @@ export class ChessEngine {
 
     if (pullNorm <= CANCEL_PULL_NORM) {
       this.dragEvaluation = { status: 'cancel', powerPct: 0 };
-      this.tetherLine.visible = false;
+      this._hidePullTether();
       this.landingTileGroup.visible = false;
       this._hideTrajectory();
       this.callbacks.onTelemetry?.({
@@ -966,34 +978,41 @@ export class ChessEngine {
       targetPos: new THREE.Vector3(landX, 0, landZ),
     };
 
-    // Fiery rage aim guide & unconstrained landing crosshair
-    const posArr = this.tetherLine.geometry.attributes.position.array;
-    posArr[0] = anchor.x;
-    posArr[1] = anchor.y + 0.08;
-    posArr[2] = anchor.z;
-    posArr[3] = drawnX;
-    posArr[4] = drawnY + 0.14;
-    posArr[5] = drawnZ;
-    this.tetherLine.geometry.attributes.position.needsUpdate = true;
-    this.tetherMat.color.setHex(0xff6b3d);
-    this.tetherLine.visible = true;
+    const showGuides = this.aimDifficulty !== 'HARD';
+    const bandColor = showGuides
+      ? 0xff6b3d
+      : pullNorm > 0.72
+        ? 0xff5a2a
+        : 0xff8c42;
 
-    this.landingTileGroup.position.set(landX, 0, landZ);
-    this.landingFillMat.color.setHex(0xd9381e);
-    this.landingBorderMat.color.setHex(0xff8c42);
-    this.landingTileGroup.visible = true;
+    this._updatePullTether(
+      { x: anchor.x, y: anchor.y + 0.08, z: anchor.z },
+      { x: drawnX, y: drawnY + 0.14, z: drawnZ },
+      bandColor,
+      pullNorm
+    );
 
-    for (let i = 0; i < TRAJECTORY_DOT_COUNT; i += 1) {
-      const frac = (i + 1) / TRAJECTORY_DOT_COUNT;
-      const t = frac * flightDuration;
-      const dot = this.trajectoryDots[i];
-      dot.position.set(
-        drawnX + vx * t,
-        Math.max(0.02, drawnY + vy * t + 0.5 * GRAVITY_Y * t * t + 0.06 * (1 - frac)),
-        drawnZ + vz * t
-      );
-      dot.material.color.setHex(i % 2 === 0 ? 0xff944d : 0xff4d2e);
-      dot.visible = true;
+    if (showGuides) {
+      this.landingTileGroup.position.set(landX, 0, landZ);
+      this.landingFillMat.color.setHex(0xd9381e);
+      this.landingBorderMat.color.setHex(0xff8c42);
+      this.landingTileGroup.visible = true;
+
+      for (let i = 0; i < TRAJECTORY_DOT_COUNT; i += 1) {
+        const frac = (i + 1) / TRAJECTORY_DOT_COUNT;
+        const t = frac * flightDuration;
+        const dot = this.trajectoryDots[i];
+        dot.position.set(
+          drawnX + vx * t,
+          Math.max(0.02, drawnY + vy * t + 0.5 * GRAVITY_Y * t * t + 0.06 * (1 - frac)),
+          drawnZ + vz * t
+        );
+        dot.material.color.setHex(i % 2 === 0 ? 0xff944d : 0xff4d2e);
+        dot.visible = true;
+      }
+    } else {
+      this.landingTileGroup.visible = false;
+      this._hideTrajectory();
     }
 
     this.soundEngine?.playPullTick(powerPct);
@@ -1001,10 +1020,10 @@ export class ChessEngine {
     this.callbacks.onTelemetry?.({
       selectedLabel: `${entry.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[entry.type]} (Free)`,
       powerPct,
-      distanceSquares: Number((throwDist / SQUARE_SIZE).toFixed(1)),
-      landingSquare: estSq ? estSq : 'AIR',
-      status: 'rage',
-      reason: `SMASH LAUNCH — ${Math.round(speed)} u/s`,
+      distanceSquares: showGuides ? Number((throwDist / SQUARE_SIZE).toFixed(1)) : null,
+      landingSquare: showGuides ? (estSq ? estSq : 'AIR') : 'HIDDEN',
+      status: showGuides ? 'rage' : 'hard',
+      reason: showGuides ? `SMASH LAUNCH — ${Math.round(speed)} u/s` : 'HARD MODE — Rely on pull tension',
     });
   }
 
@@ -1077,18 +1096,19 @@ export class ChessEngine {
     ev.ballistic = computeBallisticForDisplacement(ev.drawnPos, snapOrRawDest, entry.type);
     this.dragEvaluation = ev;
 
-    this._renderAimGuides(originXZ, entry.mesh.position, ev);
+    this._renderAimGuides(originXZ, entry.mesh.position, ev, pullNorm);
     if (pullNorm > CANCEL_PULL_NORM) {
       this.soundEngine?.playPullTick(powerPct);
     }
 
+    const blindAim = this.aimDifficulty === 'HARD' && ev.status !== 'cancel';
     this.callbacks.onTelemetry?.({
       selectedLabel: `${entry.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[entry.type]} — ${originSq}`,
       powerPct,
-      distanceSquares: Number((throwDist / SQUARE_SIZE).toFixed(1)),
-      landingSquare: ev.landingSquare || 'OUT',
-      status: ev.status,
-      reason: ev.reason,
+      distanceSquares: blindAim ? null : Number((throwDist / SQUARE_SIZE).toFixed(1)),
+      landingSquare: blindAim ? 'HIDDEN' : ev.landingSquare || 'OUT',
+      status: blindAim ? 'hard' : ev.status,
+      reason: blindAim ? 'Hard Mode — Aim by pull distance & feel' : ev.reason,
     });
   }
 
@@ -1174,40 +1194,84 @@ export class ChessEngine {
     };
   }
 
-  _renderAimGuides(originXZ, drawnPos, ev) {
+  _updatePullTether(startPt, endPt, colorHex, pullNorm = 0.5) {
+    const posArr = this.tetherLine.geometry.attributes.position.array;
+    posArr[0] = startPt.x;
+    posArr[1] = startPt.y;
+    posArr[2] = startPt.z;
+    posArr[3] = endPt.x;
+    posArr[4] = endPt.y;
+    posArr[5] = endPt.z;
+    this.tetherLine.geometry.attributes.position.needsUpdate = true;
+    this.tetherMat.color.setHex(colorHex);
+    this.tetherLine.visible = true;
+
+    const a = new THREE.Vector3(startPt.x, startPt.y, startPt.z);
+    const b = new THREE.Vector3(endPt.x, endPt.y, endPt.z);
+    const diff = b.clone().sub(a);
+    const len = diff.length();
+    if (len > 1e-4) {
+      this.tetherBandMesh.position.copy(a).addScaledVector(diff, 0.5);
+      this.tetherBandMesh.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        diff.normalize()
+      );
+      const radialStretch = THREE.MathUtils.lerp(1.0, 0.62, THREE.MathUtils.clamp(pullNorm, 0, 1));
+      this.tetherBandMesh.scale.set(radialStretch, len, radialStretch);
+      this.tetherBandMat.color.setHex(colorHex);
+      this.tetherBandMat.opacity = THREE.MathUtils.lerp(0.58, 0.92, THREE.MathUtils.clamp(pullNorm, 0, 1));
+      this.tetherBandMesh.visible = true;
+    } else {
+      this.tetherBandMesh.visible = false;
+    }
+  }
+
+  _hidePullTether() {
+    this.tetherLine.visible = false;
+    this.tetherBandMesh.visible = false;
+  }
+
+  _renderAimGuides(originXZ, drawnPos, ev, pullNorm = 0.5) {
     if (ev.status === 'cancel') {
-      this.tetherLine.visible = false;
+      this._hidePullTether();
       this.landingTileGroup.visible = false;
       this._hideTrajectory();
       return;
     }
 
-    let accentHex = 0xe0c378;
+    const showGuides = this.aimDifficulty !== 'HARD';
+
+    // HARD mode: never leak legal/capture status via rubber band color; scale purely with pull strength
+    let accentHex = pullNorm > 0.72 ? 0xe59a46 : 0xe0c378;
     let fillHex = 0x55a868;
-    if (ev.status === 'legal') {
-      accentHex = 0x7fd68e;
-      fillHex = 0x4ca662;
-    } else if (ev.status === 'capture') {
-      accentHex = 0xe06b5c;
-      fillHex = 0xb8372a;
-    } else {
-      accentHex = 0xd98648;
-      fillHex = 0x9e3b24;
+    if (showGuides) {
+      if (ev.status === 'legal') {
+        accentHex = 0x7fd68e;
+        fillHex = 0x4ca662;
+      } else if (ev.status === 'capture') {
+        accentHex = 0xe06b5c;
+        fillHex = 0xb8372a;
+      } else {
+        accentHex = 0xd98648;
+        fillHex = 0x9e3b24;
+      }
     }
 
-    // 1. Elastic pull line
-    const posArr = this.tetherLine.geometry.attributes.position.array;
-    posArr[0] = originXZ.x;
-    posArr[1] = 0.08;
-    posArr[2] = originXZ.z;
-    posArr[3] = drawnPos.x;
-    posArr[4] = drawnPos.y + 0.12;
-    posArr[5] = drawnPos.z;
-    this.tetherLine.geometry.attributes.position.needsUpdate = true;
-    this.tetherMat.color.setHex(accentHex);
-    this.tetherLine.visible = true;
+    // 1. Elastic pull-back rubber band indicator (always visible so player feels pull distance & direction)
+    this._updatePullTether(
+      { x: originXZ.x, y: 0.08, z: originXZ.z },
+      { x: drawnPos.x, y: drawnPos.y + 0.12, z: drawnPos.z },
+      accentHex,
+      pullNorm
+    );
 
-    // 2. Landing square indicator (snapped cleanly to square grid if on board)
+    if (!showGuides) {
+      this.landingTileGroup.visible = false;
+      this._hideTrajectory();
+      return;
+    }
+
+    // 2. Landing square indicator (EASY mode only)
     if (ev.landingSquare) {
       const snapXZ = squareToWorldXZ(ev.landingSquare);
       this.landingTileGroup.position.set(snapXZ.x, 0, snapXZ.z);
@@ -1243,7 +1307,7 @@ export class ChessEngine {
   _clearAimVisuals() {
     this.originTileMesh.visible = false;
     this.landingTileGroup.visible = false;
-    this.tetherLine.visible = false;
+    this._hidePullTether();
     this._hideTrajectory();
   }
 
@@ -2331,6 +2395,49 @@ export class ChessEngine {
     this._emitHUD();
   }
 
+  setAimDifficulty(mode) {
+    const next = mode === 'HARD' ? 'HARD' : 'EASY';
+    if (this.aimDifficulty === next) return;
+    this.aimDifficulty = next;
+    if (next === 'HARD') {
+      this.landingTileGroup.visible = false;
+      this._hideTrajectory();
+    } else if (this.isDragging && this.dragEvaluation) {
+      if (this.gameMode === 'TOTAL_ANGRY' && this.dragChaosEntry) {
+        const { targetPos, drawnPos, vx, vy, vz } = this.dragEvaluation;
+        const gAbs = Math.abs(GRAVITY_Y);
+        const flightDuration = Math.max(
+          0.24,
+          (vy + Math.sqrt(Math.max(0, vy * vy + 2 * gAbs * drawnPos.y))) / gAbs
+        );
+        this.landingTileGroup.position.set(targetPos.x, 0, targetPos.z);
+        this.landingTileGroup.visible = true;
+        for (let i = 0; i < TRAJECTORY_DOT_COUNT; i += 1) {
+          const frac = (i + 1) / TRAJECTORY_DOT_COUNT;
+          const t = frac * flightDuration;
+          const dot = this.trajectoryDots[i];
+          dot.position.set(
+            drawnPos.x + vx * t,
+            Math.max(0.02, drawnPos.y + vy * t + 0.5 * GRAVITY_Y * t * t + 0.06 * (1 - frac)),
+            drawnPos.z + vz * t
+          );
+          dot.visible = true;
+        }
+      } else if (this.dragOriginSquare) {
+        const entry = this.pieceMeshesBySquare.get(this.dragOriginSquare);
+        if (entry) {
+          this._renderAimGuides(
+            squareToWorldXZ(this.dragOriginSquare),
+            entry.mesh.position,
+            this.dragEvaluation,
+            (this.dragEvaluation.powerPct || 0) / 100
+          );
+        }
+      }
+    }
+    this._emitHUD();
+  }
+
   setStrictMode(val) {
     this.strictMode = Boolean(val);
     this._emitHUD();
@@ -2742,6 +2849,7 @@ export class ChessEngine {
       chaosKnockdowns: this.chaosKnockdowns,
       chaosShotCount: this.chaosShotCount,
       botDifficulty: this.botDifficulty,
+      aimDifficulty: this.aimDifficulty,
       botThinking: this.botThinking,
       aiEngineLabel: this.aiEngineLabel,
       cameraPreset: this.cameraPreset,

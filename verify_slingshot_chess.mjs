@@ -411,3 +411,77 @@ console.log('6. Testing Responsive 3D Frustum Framing Across Phone, Tablet, Land
     );
   }
 }
+
+console.log('7. Testing EASY / HARD Aim Difficulty Switching, Guide Visibility & Rubber-Band Retention...');
+{
+  const { ChessEngine } = await import('./src/game/ChessEngine.js');
+  const makeFakeMesh = () => ({
+    visible: false,
+    position: new THREE.Vector3(),
+    quaternion: new THREE.Quaternion(),
+    scale: new THREE.Vector3(1, 1, 1),
+    material: { color: new THREE.Color(), opacity: 1 },
+  });
+  const protoEngine = Object.create(ChessEngine.prototype);
+  protoEngine.aimDifficulty = 'EASY';
+  protoEngine.gameMode = '2p';
+  protoEngine.isDragging = true;
+  protoEngine.dragOriginSquare = 'e2';
+  protoEngine.chess = new Chess();
+  protoEngine.pieceMeshesBySquare = new Map([
+    ['e2', { mesh: { position: new THREE.Vector3(0.3, 0.05, 1.65) } }],
+  ]);
+  protoEngine.landingTileGroup = makeFakeMesh();
+  protoEngine.landingFillMat = { color: new THREE.Color() };
+  protoEngine.landingBorderMat = { color: new THREE.Color() };
+  protoEngine.originTileMesh = makeFakeMesh();
+  protoEngine.tetherLine = {
+    visible: false,
+    geometry: { attributes: { position: { array: new Float32Array(6), needsUpdate: false } } },
+  };
+  protoEngine.tetherMat = { color: new THREE.Color() };
+  protoEngine.tetherBandMesh = makeFakeMesh();
+  protoEngine.tetherBandMat = { color: new THREE.Color(), opacity: 0.78 };
+  protoEngine.trajectoryDots = Array.from({ length: 22 }, makeFakeMesh);
+  protoEngine.callbacks = {};
+  protoEngine._emitHUD = () => {};
+
+  const e2 = squareToWorldXZ('e2');
+  const e4 = squareToWorldXZ('e4');
+  protoEngine.dragEvaluation = {
+    status: 'legal',
+    powerPct: 42,
+    landingSquare: 'e4',
+    targetPos: new THREE.Vector3(e4.x, 0, e4.z),
+    ballistic: computeBallisticForDisplacement({ x: e2.x, y: 0.04, z: e2.z + 0.3 }, e4, 'p'),
+  };
+
+  // EASY mode shows tether + landing preview + trajectory arc
+  protoEngine._renderAimGuides(e2, new THREE.Vector3(e2.x, 0.04, e2.z + 0.3), protoEngine.dragEvaluation, 0.42);
+  assert.equal(protoEngine.landingTileGroup.visible, true, 'EASY mode must show landing indicator');
+  assert.equal(protoEngine.trajectoryDots.every((d) => d.visible), true, 'EASY mode must show trajectory dots');
+  assert.equal(protoEngine.tetherBandMesh.visible, true, 'EASY mode must show pull rubber band');
+
+  // Switch mid-drag to HARD -> hides landing + trajectory immediately, retains rubber band feel
+  const fenBefore = protoEngine.chess.fen();
+  protoEngine.setAimDifficulty('HARD');
+  assert.equal(protoEngine.aimDifficulty, 'HARD');
+  assert.equal(protoEngine.landingTileGroup.visible, false, 'HARD mode must hide landing indicator');
+  assert.equal(protoEngine.trajectoryDots.every((d) => !d.visible), true, 'HARD mode must hide all trajectory dots');
+  assert.equal(protoEngine.tetherBandMesh.visible, true, 'HARD mode must keep pull rubber-band indicator');
+  assert.equal(protoEngine.chess.fen(), fenBefore, 'Toggling difficulty must never reset or alter match state');
+
+  // Switch back to EASY -> restores trajectory + landing cleanly mid-game
+  protoEngine.setAimDifficulty('EASY');
+  assert.equal(protoEngine.landingTileGroup.visible, true, 'Switching back to EASY restores landing indicator');
+  assert.equal(protoEngine.trajectoryDots.every((d) => d.visible), true, 'Switching back to EASY restores trajectory arc');
+
+  // Verify responsive CSS tap height >= 40px and localStorage persistence wiring exist
+  const cssSrc = fs.readFileSync('./src/styles/app.css', 'utf8');
+  const appSrc = fs.readFileSync('./src/App.jsx', 'utf8');
+  const panelSrc = fs.readFileSync('./src/components/AnalyticsPanel.jsx', 'utf8');
+  assert.ok(cssSrc.includes('.aim-diff-btn') && cssSrc.includes('min-height: 40px'), 'Must enforce >= 40px tap height');
+  assert.ok(appSrc.includes('angry_chess_aim_difficulty'), 'Must persist aim difficulty to localStorage');
+  assert.ok(panelSrc.includes('aim-diff-segmented'), 'Must render EASY | HARD toggle in AnalyticsPanel');
+  console.log('   [PASS] EASY/HARD visibility, mid-drag/mid-game switching, rubber-band retention & >=40px CSS verified.');
+}

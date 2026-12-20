@@ -15,10 +15,12 @@ export function AnalyticsPanel({
   telemetry,
   muted,
   reducedMotion,
+  aimDifficulty = 'EASY',
   compactLayout = false,
   isLandscapeShort = false,
   onSetGameMode,
   onSetBotDifficulty,
+  onSetAimDifficulty,
   onToggleTotalAngry,
   onResetChaos,
   onSetCameraPreset,
@@ -103,9 +105,13 @@ export function AnalyticsPanel({
         ? 'status-capture'
         : telemetry.status === 'rage'
           ? 'status-rage'
-          : telemetry.status === 'illegal'
-            ? 'status-illegal'
-            : '';
+          : telemetry.status === 'hard'
+            ? 'status-hard'
+            : telemetry.status === 'illegal'
+              ? 'status-illegal'
+              : '';
+
+  const currentAimDifficulty = (match.aimDifficulty || aimDifficulty) === 'HARD' ? 'HARD' : 'EASY';
 
   const advText =
     match.materialAdvantage > 0
@@ -135,7 +141,7 @@ export function AnalyticsPanel({
       className={`analytics-panel ${isAngry ? 'angry-mode' : ''} ${sheetClass}`}
       aria-label="Live Chess and Slingshot Telemetry"
     >
-      {/* Prominent TOTAL ANGRY Rage Toggle + Mobile Drawer Bar */}
+      {/* Prominent TOTAL ANGRY Rage Toggle + Aim Difficulty Toggle + Mobile Drawer Bar */}
       <div className="angry-toggle-wrap panel-stagger">
         <div className="angry-dock-row">
           <button
@@ -144,13 +150,35 @@ export function AnalyticsPanel({
             className={`total-angry-btn ${isAngry ? 'active' : ''}`}
             onClick={onToggleTotalAngry}
             aria-pressed={isAngry}
+            title={isAngry ? 'Turn OFF TOTAL ANGRY and restore saved match' : 'Turn ON TOTAL ANGRY free-throw chaos mode'}
           >
             <span className="angry-btn-left">
               <span className="angry-flame-dot" aria-hidden="true" />
               <span>TOTAL ANGRY</span>
             </span>
-            <span className="angry-state-pill">{isAngry ? 'ON — RESTORE' : 'OFF'}</span>
+            <span className="angry-state-pill">{isAngry ? 'ON' : 'OFF'}</span>
           </button>
+
+          <div className="aim-diff-segmented" role="group" aria-label="Aim Difficulty">
+            <button
+              type="button"
+              className={`aim-diff-btn ${currentAimDifficulty === 'EASY' ? 'active easy' : ''}`}
+              onClick={() => onSetAimDifficulty?.('EASY')}
+              aria-pressed={currentAimDifficulty === 'EASY'}
+              title="EASY: Show predicted trajectory arc and landing square"
+            >
+              EASY
+            </button>
+            <button
+              type="button"
+              className={`aim-diff-btn ${currentAimDifficulty === 'HARD' ? 'active hard' : ''}`}
+              onClick={() => onSetAimDifficulty?.('HARD')}
+              aria-pressed={currentAimDifficulty === 'HARD'}
+              title="HARD: Hide trajectory and landing preview — rely on pull feel"
+            >
+              HARD
+            </button>
+          </div>
 
           {compactLayout && (
             <button
@@ -160,7 +188,7 @@ export function AnalyticsPanel({
               aria-expanded={drawerOpen}
             >
               <span className="drawer-turn-badge">
-                {isAngry ? 'PAUSED' : match.gameOver ? 'ENDED' : isWhiteTurn ? '♔ W' : '♚ B'}
+                {isAngry ? 'PAUSED' : match.gameOver ? 'END' : isWhiteTurn ? '♔ W' : '♚ B'}
               </span>
               <span className="drawer-arrow-label">
                 {drawerOpen ? 'Hide ▾' : 'Panel ▴'}
@@ -316,8 +344,12 @@ export function AnalyticsPanel({
 
           <div className="telemetry-box">
             <div className="metric-label">Distance</div>
-            <div className="telemetry-value">{telemetry.distanceSquares} sq</div>
-            <div className="telemetry-sub">Target Range</div>
+            <div className="telemetry-value">
+              {telemetry.distanceSquares == null ? 'BLIND' : `${telemetry.distanceSquares} sq`}
+            </div>
+            <div className="telemetry-sub">
+              {telemetry.distanceSquares == null ? 'Feel Tension' : 'Target Range'}
+            </div>
           </div>
 
           <div className={`telemetry-box ${statusClass}`}>
@@ -332,9 +364,11 @@ export function AnalyticsPanel({
                   ? 'Capture'
                   : telemetry.status === 'rage'
                     ? 'Smash'
-                    : telemetry.status === 'illegal'
-                      ? 'Illegal'
-                      : 'Ready'}
+                    : telemetry.status === 'hard'
+                      ? 'Blind Aim'
+                      : telemetry.status === 'illegal'
+                        ? 'Illegal'
+                        : 'Ready'}
             </div>
           </div>
         </div>
