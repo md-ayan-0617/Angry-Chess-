@@ -77,6 +77,7 @@ export default function App() {
     }
   });
   const initialAimDifficultyRef = useRef(aimDifficulty);
+  const [sidePanelVisible, setSidePanelVisible] = useState(true);
 
   const [match, setMatch] = useState({
     turn: 'w',
@@ -198,6 +199,14 @@ export default function App() {
     setAimDifficulty(mode === 'HARD' ? 'HARD' : 'EASY');
   }, []);
 
+  useEffect(() => {
+    engineRef.current?.setSidePanelVisible(sidePanelVisible);
+  }, [sidePanelVisible]);
+
+  const handleToggleSidePanel = useCallback(() => {
+    setSidePanelVisible((v) => !v);
+  }, []);
+
   // Keyboard shortcuts 1-5 switch camera presets cleanly when Arena is active
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -209,6 +218,8 @@ export default function App() {
         engineRef.current?.setCameraPreset(Number(e.key));
       } else if (e.key === '.' || e.code === 'NumpadDecimal') {
         engineRef.current?.focusHoveredOrSelectedPiece();
+      } else if (e.key === 'h' || e.key === 'H') {
+        setSidePanelVisible((v) => !v);
       } else if (e.key === 'Home') {
         engineRef.current?.resetCamera();
       }
@@ -459,8 +470,10 @@ export default function App() {
       <Navbar
         scrolled={navScrolled}
         arenaActive={arenaActive}
+        sidePanelVisible={sidePanelVisible}
         muted={muted}
         onToggleMute={handleToggleMute}
+        onToggleSidePanel={handleToggleSidePanel}
         onOpenInfo={setInfoModal}
         onJumpTo={handleJumpTo}
       />
@@ -508,7 +521,12 @@ export default function App() {
             <div className="camera-state-badge">{cameraState.replace(/_/g, ' ')}</div>
           </div>
 
-          <div style={{ pointerEvents: arenaActive ? 'auto' : 'none' }}>
+          <div
+            className={`analytics-dock-shell ${
+              compactLayout && !viewportProfile.isLandscapeShort ? 'bottom-dock' : 'side-dock'
+            } ${arenaActive && !sidePanelVisible ? 'hud-hidden' : ''}`}
+            style={{ pointerEvents: arenaActive && sidePanelVisible ? 'auto' : 'none' }}
+          >
             <AnalyticsPanel
               match={match}
               telemetry={telemetry}
@@ -517,6 +535,7 @@ export default function App() {
               aimDifficulty={aimDifficulty}
               compactLayout={compactLayout}
               isLandscapeShort={viewportProfile.isLandscapeShort}
+              onToggleSidePanel={handleToggleSidePanel}
               onSetGameMode={(m) => engineRef.current?.setGameMode(m)}
               onSetBotDifficulty={(d) => engineRef.current?.setBotDifficulty(d)}
               onSetAimDifficulty={handleSetAimDifficulty}
@@ -533,6 +552,19 @@ export default function App() {
               onZoomView={(factor) => engineRef.current?.zoomView(factor)}
             />
           </div>
+
+          {arenaActive && !sidePanelVisible && (
+            <button
+              type="button"
+              className="restore-hud-btn"
+              onClick={handleToggleSidePanel}
+              title="Bring back controls panel (Key H)"
+              aria-label="Show side controls panel"
+            >
+              <span aria-hidden="true">◨</span>
+              <span>Show Controls</span>
+            </button>
+          )}
         </div>
       </main>
 

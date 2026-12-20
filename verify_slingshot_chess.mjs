@@ -759,3 +759,87 @@ console.log('10. Testing Blender-Style Orbit/Pan/Zoom, Instant Override, Dbl-Cli
   assert.ok(cssSrc.includes('touch-action: none') && cssSrc.includes('overscroll-behavior: none'));
   console.log('   [PASS] Blender 360 orbit, free pan, macro zoom, dbl-click focus & instant manual takeover verified.');
 }
+
+console.log('11. Testing Side HUD Hide/Show Toggle & Full-View Board Centering Across All Viewports...');
+{
+  const halfBoard = BOARD_WIDTH / 2;
+  const corners = [
+    [-halfBoard, 0, -halfBoard],
+    [halfBoard, 0, -halfBoard],
+    [-halfBoard, 0, halfBoard],
+    [halfBoard, 0, halfBoard],
+  ];
+
+  const vps = [
+    { name: '360x740 Phone Portrait', w: 360, h: 740 },
+    { name: '430x932 Large Phone', w: 430, h: 932 },
+    { name: '768x1024 Tablet Portrait', w: 768, h: 1024 },
+    { name: '844x390 Phone Landscape', w: 844, h: 390 },
+    { name: '1280x720 Laptop Desktop', w: 1280, h: 720 },
+    { name: '1440x900 Desktop', w: 1440, h: 900 },
+  ];
+
+  for (const vp of vps) {
+    const p = computeResponsiveViewportProfile(vp.w, vp.h, false);
+    assert.equal(p.sidePanelVisible, false);
+    assert.equal(p.arena.boardX, 0, `Full-view board must center on X=0 for ${vp.name}`);
+    assert.equal(p.arena.viewOffsetYFrac, 0, `Full-view board must center vertically for ${vp.name}`);
+
+    const cam = new THREE.PerspectiveCamera(p.fov, vp.w / vp.h, 0.05, 90);
+    cam.position.set(...p.arena.camPos);
+    cam.lookAt(...p.arena.lookAt);
+    cam.updateMatrixWorld();
+    cam.updateProjectionMatrix();
+
+    for (const [cx, cy, cz] of corners) {
+      const proj = new THREE.Vector3(
+        p.arena.boardX + cx * p.arena.boardScale,
+        p.arena.boardY + cy,
+        cz * p.arena.boardScale
+      ).project(cam);
+      assert.ok(
+        Math.abs(proj.x) <= 0.99 && Math.abs(proj.y) <= 0.99,
+        `Full-view centered corner clipped on ${vp.name}: (${proj.x.toFixed(3)}, ${proj.y.toFixed(3)})`
+      );
+    }
+
+    // Check Broadcast Side preset with full-view centered scale too
+    const sideCam = new THREE.PerspectiveCamera(p.fov, vp.w / vp.h, 0.05, 90);
+    sideCam.position.set(p.arena.presetSideDist, p.arena.presetSideHeight, p.isCompact ? 0.0 : 0.05);
+    sideCam.lookAt(0, p.arena.boardY + (p.isCompact ? 0.25 : 0.44), 0.0);
+    sideCam.updateMatrixWorld();
+    sideCam.updateProjectionMatrix();
+    for (const [cx, cy, cz] of corners) {
+      const proj = new THREE.Vector3(
+        cx * p.arena.boardScale,
+        p.arena.boardY + cy,
+        cz * p.arena.boardScale
+      ).project(sideCam);
+      assert.ok(
+        Math.abs(proj.x) <= 0.99 && Math.abs(proj.y) <= 0.99,
+        `Full-view Broadcast Side clipped on ${vp.name}: (${proj.x.toFixed(3)}, ${proj.y.toFixed(3)})`
+      );
+    }
+  }
+
+  // Test setSidePanelVisible state transition on ChessEngine.prototype
+  const { ChessEngine } = await import('./src/game/ChessEngine.js');
+  const hudEngine = Object.create(ChessEngine.prototype);
+  hudEngine.sidePanelVisible = true;
+  hudEngine.arenaActive = false;
+  hudEngine.container = { clientWidth: 1440, clientHeight: 900 };
+  hudEngine.layoutTween = null;
+  hudEngine.arenaLiveLayout = null;
+  hudEngine.setSidePanelVisible(false);
+  assert.equal(hudEngine.sidePanelVisible, false);
+  assert.equal(hudEngine.arenaLiveLayout.boardX, 0);
+  assert.equal(hudEngine.arenaLiveLayout.boardScale, 1.0);
+  hudEngine.setSidePanelVisible(true);
+  assert.equal(hudEngine.arenaLiveLayout.boardX, -1.1);
+  assert.equal(hudEngine.arenaLiveLayout.boardScale, 0.9);
+
+  const appSrc = fs.readFileSync('./src/App.jsx', 'utf8');
+  const panelSrc = fs.readFileSync('./src/components/AnalyticsPanel.jsx', 'utf8');
+  assert.ok(appSrc.includes('restore-hud-btn') && panelSrc.includes('hide-hud-btn'));
+  console.log('   [PASS] Full-view board centering (X=0, scale=1.0), 6-viewport frustum & HUD hide/show verified.');
+}

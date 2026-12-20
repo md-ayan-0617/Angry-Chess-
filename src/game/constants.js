@@ -203,10 +203,11 @@ export const BLENDER_CAMERA_LIMITS = {
  * so the 608mm chessboard never clips horizontally on 360px–430px phones, landscape phones,
  * tablets, or desktop screens.
  */
-export function computeResponsiveViewportProfile(width, height) {
+export function computeResponsiveViewportProfile(width, height, sidePanelVisible = true) {
   const w = Math.max(width || 1280, 1);
   const h = Math.max(height || 720, 1);
   const aspect = w / h;
+  const fullView = sidePanelVisible === false;
 
   const isPortrait = aspect < 1.0;
   const isMobilePhone = w < 768;
@@ -270,77 +271,149 @@ export function computeResponsiveViewportProfile(width, height) {
 
   let arena;
   if (!isCompact) {
-    arena = {
-      boardX: -1.1,
-      boardY: -0.22,
-      boardScale: 0.9,
-      camPos: [0.58, 5.05, 8.75],
-      lookAt: [0.18, 0.08, -0.15],
-      viewOffsetXFrac: 0,
-      viewOffsetYFrac: 0,
-      minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
-      maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistance,
-      presetSideDist: 8.65,
-      presetSideHeight: 2.75,
-      presetTopHeight: 8.65,
-      presetBehindPull: 2.28,
-      presetBehindHeight: 1.28,
-      presetFollowPos: [0.16, 3.45, 7.15],
-    };
+    arena = fullView
+      ? {
+          boardX: 0.0,
+          boardY: -0.18,
+          boardScale: 1.0,
+          camPos: [0.0, 5.15, 8.75],
+          lookAt: [0.0, 0.06, -0.12],
+          viewOffsetXFrac: 0,
+          viewOffsetYFrac: 0,
+          minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+          maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistance,
+          presetSideDist: 9.25,
+          presetSideHeight: 2.85,
+          presetTopHeight: 8.85,
+          presetBehindPull: 2.35,
+          presetBehindHeight: 1.32,
+          presetFollowPos: [0.0, 3.55, 7.25],
+        }
+      : {
+          boardX: -1.1,
+          boardY: -0.22,
+          boardScale: 0.9,
+          camPos: [0.58, 5.05, 8.75],
+          lookAt: [0.18, 0.08, -0.15],
+          viewOffsetXFrac: 0,
+          viewOffsetYFrac: 0,
+          minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+          maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistance,
+          presetSideDist: 8.65,
+          presetSideHeight: 2.75,
+          presetTopHeight: 8.65,
+          presetBehindPull: 2.28,
+          presetBehindHeight: 1.28,
+          presetFollowPos: [0.16, 3.45, 7.15],
+        };
   } else if (isLandscapeShort) {
-    arena = {
-      boardX: -1.25,
-      boardY: -0.14,
-      boardScale: 0.84,
-      camPos: [0.15, 4.45, 7.95],
-      lookAt: [-0.15, 0.08, -0.15],
-      viewOffsetXFrac: 0,
-      viewOffsetYFrac: 0,
-      minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
-      maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
-      presetSideDist: 7.65,
-      presetSideHeight: 2.55,
-      presetTopHeight: 8.4,
-      presetBehindPull: 2.45,
-      presetBehindHeight: 1.35,
-      presetFollowPos: [-0.45, 3.55, 7.15],
-    };
+    arena = fullView
+      ? {
+          boardX: 0.0,
+          boardY: -0.12,
+          boardScale: 0.92,
+          camPos: [0.0, 4.65, 8.25],
+          lookAt: [0.0, 0.06, -0.12],
+          viewOffsetXFrac: 0,
+          viewOffsetYFrac: 0,
+          minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+          maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
+          presetSideDist: 8.35,
+          presetSideHeight: 2.68,
+          presetTopHeight: 8.65,
+          presetBehindPull: 2.5,
+          presetBehindHeight: 1.38,
+          presetFollowPos: [0.0, 3.65, 7.45],
+        }
+      : {
+          boardX: -1.25,
+          boardY: -0.14,
+          boardScale: 0.84,
+          camPos: [0.15, 4.45, 7.95],
+          lookAt: [-0.15, 0.08, -0.15],
+          viewOffsetXFrac: 0,
+          viewOffsetYFrac: 0,
+          minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+          maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
+          presetSideDist: 7.65,
+          presetSideHeight: 2.55,
+          presetTopHeight: 8.4,
+          presetBehindPull: 2.45,
+          presetBehindHeight: 1.35,
+          presetFollowPos: [-0.45, 3.55, 7.15],
+        };
   } else if (isPhonePortrait) {
-    arena = {
-      boardX: 0,
-      boardY: 0.15,
-      boardScale: 0.74,
-      camPos: [0.0, 6.45, 10.85],
-      lookAt: [0.0, 0.0, -0.1],
-      viewOffsetXFrac: 0,
-      viewOffsetYFrac: 0.1,
-      minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
-      maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
-      presetSideDist: 11.4,
-      presetSideHeight: 3.9,
-      presetTopHeight: 11.5,
-      presetBehindPull: 3.2,
-      presetBehindHeight: 1.68,
-      presetFollowPos: [0.0, 5.2, 9.9],
-    };
+    arena = fullView
+      ? {
+          boardX: 0,
+          boardY: 0.08,
+          boardScale: 0.8,
+          camPos: [0.0, 6.65, 11.1],
+          lookAt: [0.0, 0.0, -0.08],
+          viewOffsetXFrac: 0,
+          viewOffsetYFrac: 0.0,
+          minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+          maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
+          presetSideDist: 11.8,
+          presetSideHeight: 4.0,
+          presetTopHeight: 11.9,
+          presetBehindPull: 3.3,
+          presetBehindHeight: 1.72,
+          presetFollowPos: [0.0, 5.4, 10.2],
+        }
+      : {
+          boardX: 0,
+          boardY: 0.15,
+          boardScale: 0.74,
+          camPos: [0.0, 6.45, 10.85],
+          lookAt: [0.0, 0.0, -0.1],
+          viewOffsetXFrac: 0,
+          viewOffsetYFrac: 0.1,
+          minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+          maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
+          presetSideDist: 11.4,
+          presetSideHeight: 3.9,
+          presetTopHeight: 11.5,
+          presetBehindPull: 3.2,
+          presetBehindHeight: 1.68,
+          presetFollowPos: [0.0, 5.2, 9.9],
+        };
   } else {
-    arena = {
-      boardX: 0,
-      boardY: 0.2,
-      boardScale: 0.82,
-      camPos: [0.0, 5.2, 8.95],
-      lookAt: [0.0, 0.0, -0.15],
-      viewOffsetXFrac: 0,
-      viewOffsetYFrac: 0.055,
-      minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
-      maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
-      presetSideDist: 10.4,
-      presetSideHeight: 3.35,
-      presetTopHeight: 9.8,
-      presetBehindPull: 2.65,
-      presetBehindHeight: 1.42,
-      presetFollowPos: [0.0, 4.35, 8.15],
-    };
+    arena = fullView
+      ? {
+          boardX: 0,
+          boardY: 0.1,
+          boardScale: 0.88,
+          camPos: [0.0, 5.35, 9.25],
+          lookAt: [0.0, 0.0, -0.1],
+          viewOffsetXFrac: 0,
+          viewOffsetYFrac: 0.0,
+          minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+          maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
+          presetSideDist: 10.8,
+          presetSideHeight: 3.45,
+          presetTopHeight: 10.2,
+          presetBehindPull: 2.75,
+          presetBehindHeight: 1.46,
+          presetFollowPos: [0.0, 4.5, 8.4],
+        }
+      : {
+          boardX: 0,
+          boardY: 0.2,
+          boardScale: 0.82,
+          camPos: [0.0, 5.2, 8.95],
+          lookAt: [0.0, 0.0, -0.15],
+          viewOffsetXFrac: 0,
+          viewOffsetYFrac: 0.055,
+          minDistance: BLENDER_CAMERA_LIMITS.arenaMinDistance,
+          maxDistance: BLENDER_CAMERA_LIMITS.arenaMaxDistanceCompact,
+          presetSideDist: 10.4,
+          presetSideHeight: 3.35,
+          presetTopHeight: 9.8,
+          presetBehindPull: 2.65,
+          presetBehindHeight: 1.42,
+          presetFollowPos: [0.0, 4.35, 8.15],
+        };
   }
 
   return {
@@ -353,6 +426,7 @@ export function computeResponsiveViewportProfile(width, height) {
     isPhonePortrait,
     isTabletCompact,
     isLandscapeShort,
+    sidePanelVisible: !fullView,
     hero,
     arena,
   };

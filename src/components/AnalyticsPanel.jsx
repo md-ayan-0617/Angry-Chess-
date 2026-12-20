@@ -18,6 +18,7 @@ export function AnalyticsPanel({
   aimDifficulty = 'EASY',
   compactLayout = false,
   isLandscapeShort = false,
+  onToggleSidePanel,
   onSetGameMode,
   onSetBotDifficulty,
   onSetAimDifficulty,
@@ -141,6 +142,22 @@ export function AnalyticsPanel({
       className={`analytics-panel ${isAngry ? 'angry-mode' : ''} ${sheetClass}`}
       aria-label="Live Chess and Slingshot Telemetry"
     >
+      {/* Top Visibility Bar to hide side HUD for full-screen centered chess */}
+      <div className="panel-visibility-bar panel-stagger">
+        <span className="panel-hud-label">
+          {compactLayout ? 'Controls' : 'Arena HUD'}
+        </span>
+        <button
+          type="button"
+          className="hide-hud-btn"
+          onClick={onToggleSidePanel}
+          title="Hide panel & center chessboard for full view (H)"
+        >
+          <span>Full View</span>
+          <span aria-hidden="true">⇥</span>
+        </button>
+      </div>
+
       {/* Prominent TOTAL ANGRY Rage Toggle + Aim Difficulty Toggle + Mobile Drawer Bar */}
       <div className="angry-toggle-wrap panel-stagger">
         <div className="angry-dock-row">
