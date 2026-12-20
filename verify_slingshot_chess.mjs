@@ -17,6 +17,7 @@ import {
   computeMobilePerformanceProfile,
   computeResponsiveViewportProfile,
   isMobilePhoneViewport,
+  resolveSecondStrikeMove,
   squareToWorldXZ,
   worldXZToSquare,
 } from './src/game/constants.js';
@@ -536,4 +537,164 @@ console.log('8. Testing Strict Mobile (<768px) Performance Profile & Desktop Non
   assert.ok(cssSrc.includes('@media (max-width: 767px)'), 'Mobile styles must scope strictly below 768px');
   assert.ok(cssSrc.includes('overscroll-behavior: none'), 'Must prevent mobile pull-to-refresh while dragging');
   console.log('   [PASS] Mobile DPR<=1.5, shadows/PMREM off, ~25% sparks, idle pause, 45Hz physics & desktop untouched.');
+}
+
+console.log('9. Testing 2-Strike Rule (Grace Forgiveness, Case A Ray Clamp, Case B Auto-Move & Edge Cases)...');
+{
+  // Case A1: Rook on a1, friendly Knight on a5, overshoots forward -> clamps to a4 (before friendly piece)
+  const cFriendly = new Chess('4k3/8/8/N7/8/8/8/R3K3 w - - 0 1');
+  const a1 = squareToWorldXZ('a1');
+  const resFriendly = resolveSecondStrikeMove({
+    chess: cFriendly,
+    originSq: 'a1',
+    dirX: 0,
+    dirZ: -1,
+    targetXZ: { x: a1.x, z: a1.z - 7 * SQUARE_SIZE },
+    throwDist: 7 * SQUARE_SIZE,
+  });
+  assert.equal(resFriendly.kind, 'clamped');
+  assert.equal(resFriendly.move.to, 'a4', 'Overpowered Rook must clamp cleanly to a4 before friendly Na5');
+  assert.equal(resFriendly.captureSquare, null);
+
+  // Case A2: Rook on a1, Black Bishop on a6, overshoots off board -> clamps cleanly to capture a6!
+  const cCapture = new Chess('4k3/8/b7/8/8/8/8/R3K3 w - - 0 1');
+  const resCapture = resolveSecondStrikeMove({
+    chess: cCapture,
+    originSq: 'a1',
+    dirX: 0,
+    dirZ: -1,
+    targetXZ: { x: a1.x, z: a1.z - 9 * SQUARE_SIZE },
+    throwDist: 9 * SQUARE_SIZE,
+  });
+  assert.equal(resCapture.kind, 'clamped');
+  assert.equal(resCapture.move.to, 'a6', 'Overpowered Rook must clamp onto enemy capture square a6');
+  assert.equal(resCapture.captureSquare, 'a6');
+
+  // Case A3: Pawn on e2 overpowered forward -> clamps to e4 (2-square max)
+  const cPawn = new Chess();
+  const e2 = squareToWorldXZ('e2');
+  const resPawn = resolveSecondStrikeMove({
+    chess: cPawn,
+    originSq: 'e2',
+    dirX: 0,
+    dirZ: -1,
+    targetXZ: { x: e2.x, z: e2.z - 6 * SQUARE_SIZE },
+    throwDist: 6 * SQUARE_SIZE,
+  });
+  assert.equal(resPawn.kind, 'clamped');
+  assert.equal(resPawn.move.to, 'e4');
+
+  // Case B1: White Knight on g1 thrown off-line toward d2 -> auto-selects closest legal Knight square (f3 vs h3 -> f3)
+  const cKnight = new Chess();
+  const g1 = squareToWorldXZ('g1');
+  const d2 = squareToWorldXZ('d2');
+  const kDx = d2.x - g1.x;
+  const kDz = d2.z - g1.z;
+  const kLen = Math.hypot(kDx, kDz);
+  const resKnight = resolveSecondStrikeMove({
+    chess: cKnight,
+    originSq: 'g1',
+    dirX: kDx / kLen,
+    dirZ: kDz / kLen,
+    targetXZ: d2,
+    throwDist: kLen,
+  });
+  assert.equal(resKnight.kind, 'auto');
+  assert.equal(resKnight.move.to, 'f3', 'Off-line Knight throw toward d2 should auto-move to closest legal f3');
+
+  // Case B2: White Rook on a1 thrown diagonally toward c4 -> auto-selects closest legal Rook square (a4)
+  const cRookOff = new Chess('4k3/8/8/8/8/8/8/R3K3 w - - 0 1');
+  const c4 = squareToWorldXZ('c4');
+  const rDx = c4.x - a1.x;
+  const rDz = c4.z - a1.z;
+  const rLen = Math.hypot(rDx, rDz);
+  const resRookOff = resolveSecondStrikeMove({
+    chess: cRookOff,
+    originSq: 'a1',
+    dirX: rDx / rLen,
+    dirZ: rDz / rLen,
+    targetXZ: c4,
+    throwDist: rLen,
+  });
+  assert.equal(resRookOff.kind, 'auto');
+  assert.equal(resRookOff.move.to, 'a4', 'Diagonal off-line Rook throw toward c4 should auto-move to closest legal a4');
+
+  // Edge Case: Piece with 0 legal moves (trapped Bishop behind own Pawns in start pos on c1)
+  const cBlocked = new Chess();
+  const resZero = resolveSecondStrikeMove({
+    chess: cBlocked,
+    originSq: 'c1',
+    dirX: 0.707,
+    dirZ: -0.707,
+    targetXZ: squareToWorldXZ('f4'),
+    throwDist: 4.2 * SQUARE_SIZE,
+  });
+  assert.equal(resZero.kind, 'no_legal_moves');
+  assert.equal(resZero.move, null);
+
+  // Runtime test on ChessEngine: Strike #1 forgives turn even in strictMode, Strike #2 resolves Case A/B!
+  const { ChessEngine } = await import('./src/game/ChessEngine.js');
+  const mockEngine = Object.create(ChessEngine.prototype);
+  mockEngine.chess = new Chess();
+  mockEngine.gameMode = '2p';
+  mockEngine.strictMode = true;
+  mockEngine.invalidMoveCounts = { w: 0, b: 0 };
+  mockEngine.reducedMotion = true;
+  mockEngine.arenaActive = false;
+  mockEngine.isMobile = false;
+  mockEngine.perf = computeMobilePerformanceProfile(false, 2);
+  mockEngine.particlesGroup = new THREE.Group();
+  mockEngine.particles = [];
+  mockEngine._sparkGeomIntense = null;
+  mockEngine._sparkGeomSoft = null;
+  mockEngine.settleTimeline = null;
+  mockEngine.soundEngine = { playFoulBounce() {}, playSquareLand() {} };
+  const toasts = [];
+  mockEngine.callbacks = {
+    onToast: (t) => toasts.push(t.text),
+    onCameraStateChange: () => {},
+  };
+  mockEngine._emitHUD = () => {};
+  const pawnMesh = new THREE.Group();
+  const e2XZ = squareToWorldXZ('e2');
+  pawnMesh.position.set(e2XZ.x, 0, e2XZ.z);
+  const entry = { square: 'e2', color: 'w', type: 'p', mesh: pawnMesh };
+
+  // Trigger Strike #1 invalid throw -> forgiven, turn remains White!
+  mockEngine._finalizeFlightLanding({
+    entry,
+    originSquare: 'e2',
+    originXZ: e2XZ,
+    destPos: { x: e2XZ.x, z: e2XZ.z - 5 * SQUARE_SIZE },
+    rawTargetXZ: { x: e2XZ.x, z: e2XZ.z - 5 * SQUARE_SIZE },
+    dirX: 0,
+    dirZ: -1,
+    throwDist: 5 * SQUARE_SIZE,
+    isLegal: false,
+    matchedMoves: [],
+    isAI: false,
+  });
+  assert.equal(mockEngine.invalidMoveCounts.w, 1, 'First invalid throw sets White count to 1');
+  assert.equal(mockEngine.chess.turn(), 'w', 'Strike #1 must keep turn with White (forgiven)');
+  assert.ok(toasts[0].includes('First miss forgiven'), 'Strike #1 must emit forgiveness toast');
+
+  // Trigger Strike #2 overpowered straight throw -> increments to 2 and does NOT fail or snap back!
+  mockEngine._finalizeFlightLanding({
+    entry,
+    originSquare: 'e2',
+    originXZ: e2XZ,
+    destPos: { x: e2XZ.x, z: e2XZ.z - 5 * SQUARE_SIZE },
+    rawTargetXZ: { x: e2XZ.x, z: e2XZ.z - 5 * SQUARE_SIZE },
+    dirX: 0,
+    dirZ: -1,
+    throwDist: 5 * SQUARE_SIZE,
+    isLegal: false,
+    matchedMoves: [],
+    isAI: false,
+  });
+  assert.equal(mockEngine.invalidMoveCounts.w, 2, 'Second invalid throw increments White count to 2');
+  assert.ok(toasts[1].includes('Clamped to E4'), `Expected Strike #2 clamp toast, got: ${toasts[1]}`);
+  mockEngine.settleTimeline?.kill();
+
+  console.log('   [PASS] 2-strike forgiveness, Case A ray clamping, Case B closest legal move & 0-move fallback verified.');
 }

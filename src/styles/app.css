@@ -638,6 +638,14 @@ button {
   margin-top: 1px;
 }
 
+.turn-status-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .match-status-pill {
   padding: 4px 10px;
   border-radius: 999px;
@@ -648,6 +656,30 @@ button {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--accent-bright);
+}
+
+.strike-count-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 163, 74, 0.22);
+  background: rgba(18, 13, 10, 0.78);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.strike-count-pill.warn {
+  border-color: rgba(217, 134, 72, 0.6);
+  background: rgba(84, 42, 20, 0.52);
+  color: #f4be84;
+}
+
+.strike-count-pill.auto {
+  border-color: rgba(224, 107, 92, 0.65);
+  background: rgba(94, 28, 24, 0.55);
+  color: #ffbeb5;
 }
 
 .match-status-pill.alert {
@@ -1358,17 +1390,21 @@ button {
 .toast-banner {
   position: fixed;
   left: 50%;
-  top: 78px;
+  top: max(68px, calc(env(safe-area-inset-top) + 56px));
   transform: translateX(-50%);
   z-index: 50;
-  padding: 10px 20px;
-  border-radius: 999px;
+  width: max-content;
+  max-width: min(92vw, 480px);
+  text-align: center;
+  line-height: 1.35;
+  padding: 10px 18px;
+  border-radius: 14px;
   background: rgba(26, 18, 14, 0.94);
   border: 1px solid var(--border-strong);
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.7);
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   color: var(--accent-bright);
   pointer-events: none;
 }

@@ -25,6 +25,7 @@ import {
   computeMobilePerformanceProfile,
   computeResponsiveViewportProfile,
   isMobilePhoneViewport,
+  resolveSecondStrikeMove,
   squareToWorldXZ,
   worldXZToSquare,
 } from './constants.js';
@@ -124,6 +125,7 @@ export class ChessEngine {
     this.aiTurnToken = 0;
     this.aiTimeline = null;
     this.strictMode = false;
+    this.invalidMoveCounts = { w: 0, b: 0 };
     this.autoFlip = false;
     this.boardFlipped = false;
 
@@ -147,6 +149,7 @@ export class ChessEngine {
     this.dragEvaluation = null;
     this.pendingPromotion = null;
     this.flightState = null;
+    this.settleTimeline = null;
 
     // Rapier dynamic bodies strictly for knocked/captured piece tumbles off-board
     this.knockbackBodies = [];
@@ -702,7 +705,7 @@ export class ChessEngine {
     if (this.gameMode === 'TOTAL_ANGRY') {
       return this.arenaActive && !this.disposed;
     }
-    if (this.flightState || this.chess.isGameOver()) return false;
+    if (this.flightState || this.settleTimeline || this.chess.isGameOver()) return false;
     if (this.cameraState !== CAMERA_STATES.AIM_READY) return false;
     if (this.gameMode === 'ai' && this.chess.turn() === 'b') return false;
     return true;
@@ -1194,6 +1197,10 @@ export class ChessEngine {
       pullNorm
     );
     ev.powerPct = powerPct;
+    ev.dirX = forwardX;
+    ev.dirZ = forwardZ;
+    ev.throwDist = throwDist;
+    ev.rawTargetPos = new THREE.Vector3(predLandX, BOARD_SURFACE_Y, predLandZ);
     ev.drawnPos = new THREE.Vector3(drawnX, drawnY, drawnZ);
     const snapOrRawDest =
       (ev.status === 'legal' || ev.status === 'capture') && ev.landingSquare
@@ -1514,9 +1521,17 @@ export class ChessEngine {
     const isLegal = ev.status === 'legal' || ev.status === 'capture';
     const matchedMoves = ev.matchedMoves || [];
     const originXZ = squareToWorldXZ(entry.square);
+    const maxMargin = BOARD_HALF_FIELD + 0.55;
+    const rawTargetXZ = {
+      x: ev.rawTargetPos?.x ?? ev.targetPos.x,
+      z: ev.rawTargetPos?.z ?? ev.targetPos.z,
+    };
     const destPos = isLegal
       ? squareToWorldXZ(ev.landingSquare)
-      : { x: ev.targetPos.x, z: ev.targetPos.z };
+      : {
+          x: THREE.MathUtils.clamp(ev.targetPos.x, -maxMargin, maxMargin),
+          z: THREE.MathUtils.clamp(ev.targetPos.z, -maxMargin, maxMargin),
+        };
 
     const startPos = entry.mesh.position.clone();
     const ballistic = computeBallisticForDisplacement(startPos, destPos, entry.type);
@@ -1537,6 +1552,10 @@ export class ChessEngine {
       originXZ,
       startPos,
       destPos,
+      rawTargetXZ,
+      dirX: ev.dirX ?? 0,
+      dirZ: ev.dirZ ?? -1,
+      throwDist: ev.throwDist ?? Math.hypot(rawTargetXZ.x - originXZ.x, rawTargetXZ.z - originXZ.z),
       vx: ballistic.vx,
       vy: ballistic.vy,
       vz: ballistic.vz,
@@ -1679,26 +1698,176 @@ export class ChessEngine {
     this.flightState = null;
 
     if (!fs.isLegal) {
-      // Foul / Overshoot / Short: wooden bounce + spring back cleanly
-      this.soundEngine?.playFoulBounce();
-      this._spawnImpactSparks(new THREE.Vector3(fs.destPos.x, 0.08, fs.destPos.z), 8, false);
-      this.callbacks.onToast?.({ type: 'warn', text: fs.reason || 'Illegal square — try again!' });
+      const turn = this.chess.turn();
+      this.invalidMoveCounts[turn] = (this.invalidMoveCounts[turn] || 0) + 1;
+      const strikeCount = this.invalidMoveCounts[turn];
+      this._emitHUD();
 
-      const originXZ = fs.originXZ;
-      gsap.timeline()
-        .to(fs.entry.mesh.position, { y: 0.24, duration: 0.14, ease: 'power1.out' })
-        .to(fs.entry.mesh.position, {
-          x: originXZ.x,
-          y: BOARD_SURFACE_Y,
-          z: originXZ.z,
-          duration: 0.36,
-          ease: 'back.out(1.4)',
+      if (this.settleTimeline) {
+        this.settleTimeline.kill();
+        this.settleTimeline = null;
+      }
+
+      // Strike #1: Forgive first mistake, return piece smoothly to origin square without losing turn
+      if (strikeCount === 1) {
+        this.soundEngine?.playFoulBounce();
+        this._spawnImpactSparks(new THREE.Vector3(fs.destPos.x, 0.08, fs.destPos.z), 8, false);
+        this.callbacks.onToast?.({
+          type: 'warn',
+          text: 'Oops! First miss forgiven — try again',
+        });
+
+        const originXZ = fs.originXZ;
+        this.settleTimeline = gsap.timeline({
           onComplete: () => {
+            this.settleTimeline = null;
             fs.entry.mesh.rotation.set(0, 0, 0);
-            this._handlePostFoulStrict();
+            this.cameraState = CAMERA_STATES.AIM_READY;
+            this.callbacks.onCameraStateChange?.(this.cameraState);
+            if (this.arenaActive) {
+              this.controls.enabled = true;
+              if (this.cameraPreset === 5) this._tweenToPresetPose(5, { duration: 0.72 });
+            }
           },
         });
-      gsap.to(fs.entry.mesh.rotation, { x: 0, y: 0, z: 0, duration: 0.38 });
+        this.settleTimeline
+          .to(fs.entry.mesh.position, { y: 0.24, duration: 0.14, ease: 'power1.out' })
+          .to(fs.entry.mesh.position, {
+            x: originXZ.x,
+            y: BOARD_SURFACE_Y,
+            z: originXZ.z,
+            duration: 0.36,
+            ease: 'back.out(1.4)',
+          });
+        gsap.to(fs.entry.mesh.rotation, { x: 0, y: 0, z: 0, duration: 0.38 });
+        return;
+      }
+
+      // Strike #2+: No snap-back! Resolve via Case A (Overpowered clamp) or Case B (Auto-move)
+      const resolved = resolveSecondStrikeMove({
+        chess: this.chess,
+        originSq: fs.originSquare,
+        dirX: fs.dirX,
+        dirZ: fs.dirZ,
+        targetXZ: fs.rawTargetXZ,
+        throwDist: fs.throwDist,
+      });
+
+      if (resolved.kind === 'no_legal_moves' || !resolved.move) {
+        this.soundEngine?.playFoulBounce();
+        this._spawnImpactSparks(new THREE.Vector3(fs.destPos.x, 0.08, fs.destPos.z), 6, false);
+        this.callbacks.onToast?.({
+          type: 'warn',
+          text: 'No legal moves for that piece — pick another piece!',
+        });
+        this.settleTimeline = gsap.timeline({
+          onComplete: () => {
+            this.settleTimeline = null;
+            fs.entry.mesh.position.set(fs.originXZ.x, BOARD_SURFACE_Y, fs.originXZ.z);
+            fs.entry.mesh.rotation.set(0, 0, 0);
+            this.cameraState = CAMERA_STATES.AIM_READY;
+            this.callbacks.onCameraStateChange?.(this.cameraState);
+            if (this.arenaActive) this.controls.enabled = true;
+          },
+        });
+        this.settleTimeline
+          .to(fs.entry.mesh.position, { y: 0.2, duration: 0.12, ease: 'power1.out' })
+          .to(fs.entry.mesh.position, {
+            x: fs.originXZ.x,
+            y: BOARD_SURFACE_Y,
+            z: fs.originXZ.z,
+            duration: 0.3,
+            ease: 'power2.out',
+          });
+        return;
+      }
+
+      const destXZ = resolved.destXZ;
+      const slideDirX = destXZ.x - fs.destPos.x;
+      const slideDirZ = destXZ.z - fs.destPos.z;
+      const isCaseA = resolved.kind === 'clamped';
+      let captureDone = false;
+
+      if (isCaseA) {
+        this.soundEngine?.playSquareLand();
+        this.callbacks.onToast?.({
+          type: 'warn',
+          text: `Overpowered (#${strikeCount})! Clamped to ${resolved.move.to.toUpperCase()}`,
+        });
+      } else {
+        this.soundEngine?.playFoulBounce();
+        this.callbacks.onToast?.({
+          type: 'warn',
+          text: `Auto-moved! (Invalid throw #${strikeCount}) → ${resolved.move.san}`,
+        });
+      }
+
+      this._spawnImpactSparks(new THREE.Vector3(fs.destPos.x, 0.08, fs.destPos.z), 6, false);
+
+      const slideDur = this.reducedMotion ? 0.12 : 0.38;
+      this.settleTimeline = gsap.timeline({
+        onUpdate: () => {
+          if (
+            !captureDone &&
+            resolved.captureSquare &&
+            this.settleTimeline &&
+            this.settleTimeline.progress() >= 0.72
+          ) {
+            captureDone = true;
+            const victim = this.pieceMeshesBySquare.get(resolved.captureSquare);
+            if (victim) {
+              const hitDirX = Math.hypot(slideDirX, slideDirZ) > 0.05 ? slideDirX : fs.dirX;
+              const hitDirZ = Math.hypot(slideDirX, slideDirZ) > 0.05 ? slideDirZ : fs.dirZ;
+              this._triggerCaptureKnockback(victim, { x: hitDirX, z: hitDirZ });
+            }
+          }
+        },
+        onComplete: () => {
+          this.settleTimeline = null;
+          fs.entry.mesh.position.set(destXZ.x, BOARD_SURFACE_Y, destXZ.z);
+          fs.entry.mesh.rotation.set(0, 0, 0);
+
+          if (!resolved.captureSquare) {
+            this.soundEngine?.playSquareLand();
+            this._spawnImpactSparks(new THREE.Vector3(destXZ.x, 0.04, destXZ.z), 8, false);
+          }
+
+          if (!fs.isAI && resolved.move.promotion) {
+            this.pendingPromotion = {
+              entry: fs.entry,
+              from: resolved.move.from,
+              to: resolved.move.to,
+              color: fs.entry.color,
+            };
+            this.callbacks.onPromotionRequired?.(this.pendingPromotion);
+            return;
+          }
+
+          this._commitChessMove(fs.entry, resolved.move);
+        },
+      });
+
+      this.settleTimeline
+        .to(
+          fs.entry.mesh.position,
+          { x: destXZ.x, z: destXZ.z, duration: slideDur, ease: 'power3.out' },
+          0
+        )
+        .to(
+          fs.entry.mesh.position,
+          { y: 0.24, duration: slideDur * 0.45, ease: 'power1.out' },
+          0
+        )
+        .to(
+          fs.entry.mesh.position,
+          { y: BOARD_SURFACE_Y, duration: slideDur * 0.55, ease: 'power2.in' },
+          slideDur * 0.45
+        )
+        .to(
+          fs.entry.mesh.rotation,
+          { x: 0, y: 0, z: 0, duration: slideDur, ease: 'power2.out' },
+          0
+        );
       return;
     }
 
@@ -2116,9 +2285,14 @@ export class ChessEngine {
     if (this.gameMode === 'TOTAL_ANGRY' || this.isRestoring) return;
     this._cancelAITurn();
     this._clearKnockbackBodies();
+    if (this.settleTimeline) {
+      this.settleTimeline.kill();
+      this.settleTimeline = null;
+    }
     this.flightState = null;
     this.isDragging = false;
     this.pendingPromotion = null;
+    this.invalidMoveCounts = { w: 0, b: 0 };
     this._clearAimVisuals();
     this.chess.reset();
     this.syncPiecesFromChess();
@@ -2144,7 +2318,12 @@ export class ChessEngine {
   }
 
   captureMatchSnapshot() {
-    // Settle any pending flight visually onto final destination cleanly before snapshotting
+    // Settle any pending flight or settle animation visually before snapshotting
+    if (this.settleTimeline) {
+      this.settleTimeline.kill();
+      this.settleTimeline = null;
+      this.syncPiecesFromChess();
+    }
     if (this.flightState) {
       const fs = this.flightState;
       this.flightState = null;
@@ -2179,6 +2358,7 @@ export class ChessEngine {
       pgn: this.chess.pgn(),
       turn: this.chess.turn(),
       previousMode: this.gameMode === 'TOTAL_ANGRY' ? '2p' : this.gameMode,
+      invalidMoveCounts: { ...this.invalidMoveCounts },
       cameraState: this.cameraState,
       pieces,
     };
@@ -2419,6 +2599,9 @@ export class ChessEngine {
         this.chess.load(snapshot.fen);
       }
       this.gameMode = snapshot.previousMode || '2p';
+      this.invalidMoveCounts = snapshot.invalidMoveCounts
+        ? { ...snapshot.invalidMoveCounts }
+        : { w: 0, b: 0 };
     } else {
       this.gameMode = '2p';
     }
@@ -2975,6 +3158,8 @@ export class ChessEngine {
       chaosShotCount: this.chaosShotCount,
       botDifficulty: this.botDifficulty,
       aimDifficulty: this.aimDifficulty,
+      invalidMoveCounts: { ...this.invalidMoveCounts },
+      invalidMoveCount: this.invalidMoveCounts[this.chess.turn()] || 0,
       botThinking: this.botThinking,
       aiEngineLabel: this.aiEngineLabel,
       cameraPreset: this.cameraPreset,
@@ -3482,6 +3667,10 @@ export class ChessEngine {
     clearTimeout(this.heroIdleTimer);
     clearTimeout(this.orientationTimer);
     if (this.camTween) this.camTween.kill();
+    if (this.settleTimeline) {
+      this.settleTimeline.kill();
+      this.settleTimeline = null;
+    }
     this._clearChaosBodies();
     this._cancelAITurn();
     this.botEngine?.dispose();

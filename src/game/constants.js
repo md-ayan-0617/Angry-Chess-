@@ -344,3 +344,93 @@ export function computeResponsiveViewportProfile(width, height) {
     arena,
   };
 }
+
+/**
+ * Smart 2-Strike Resolver (Normal Chess Mode only, triggered once invalidMoveCount >= 2):
+ * - Case A: Overpowered along a valid ray/direction -> clamps to the farthest legal square in that direction.
+ * - Case B: Off-line / wrong spot -> selects the closest legal destination using the exact same piece.
+ * - Edge Case: Returns kind='no_legal_moves' if the grabbed piece has zero legal moves.
+ */
+export function resolveSecondStrikeMove({
+  chess,
+  originSq,
+  dirX = 0,
+  dirZ = -1,
+  targetXZ,
+  throwDist = 0,
+}) {
+  const legalMoves = chess.moves({ square: originSq, verbose: true });
+  if (!legalMoves || legalMoves.length === 0) {
+    return {
+      kind: 'no_legal_moves',
+      move: null,
+      matchedMoves: [],
+      destXZ: null,
+      captureSquare: null,
+    };
+  }
+
+  const destMap = new Map();
+  for (const m of legalMoves) {
+    if (!destMap.has(m.to)) destMap.set(m.to, []);
+    destMap.get(m.to).push(m);
+  }
+
+  const originXZ = squareToWorldXZ(originSq);
+  const normLen = Math.hypot(dirX, dirZ) || 1;
+  const uDirX = dirX / normLen;
+  const uDirZ = dirZ / normLen;
+
+  let maxRayDist = -Infinity;
+  let farthestAlignedMoves = null;
+  for (const [destSq, moves] of destMap.entries()) {
+    const destXZ = squareToWorldXZ(destSq);
+    const vx = destXZ.x - originXZ.x;
+    const vz = destXZ.z - originXZ.z;
+    const dist = Math.hypot(vx, vz);
+    if (dist < 1e-4) continue;
+    const dot = (vx / dist) * uDirX + (vz / dist) * uDirZ;
+    if (dot >= 0.91 && dist > maxRayDist) {
+      maxRayDist = dist;
+      farthestAlignedMoves = moves;
+    }
+  }
+
+  let kind = 'auto';
+  let chosenMoves = null;
+
+  if (farthestAlignedMoves && throwDist > maxRayDist) {
+    kind = 'clamped';
+    chosenMoves = farthestAlignedMoves;
+  } else {
+    const tx = targetXZ?.x ?? originXZ.x;
+    const tz = targetXZ?.z ?? originXZ.z;
+    let bestErr = Infinity;
+    for (const [destSq, moves] of destMap.entries()) {
+      const destXZ = squareToWorldXZ(destSq);
+      const err = Math.hypot(destXZ.x - tx, destXZ.z - tz);
+      if (err < bestErr) {
+        bestErr = err;
+        chosenMoves = moves;
+      }
+    }
+  }
+
+  const primaryMove =
+    chosenMoves.find((m) => m.promotion === 'q') || chosenMoves[0];
+
+  let captureSquare = null;
+  if (primaryMove.flags.includes('c') || primaryMove.flags.includes('e')) {
+    captureSquare = primaryMove.flags.includes('e')
+      ? `${primaryMove.to[0]}${primaryMove.from[1]}`
+      : primaryMove.to;
+  }
+
+  return {
+    kind,
+    move: primaryMove,
+    matchedMoves: chosenMoves,
+    destXZ: squareToWorldXZ(primaryMove.to),
+    captureSquare,
+  };
+}

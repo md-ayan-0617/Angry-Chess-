@@ -188,7 +188,15 @@ export function AnalyticsPanel({
               aria-expanded={drawerOpen}
             >
               <span className="drawer-turn-badge">
-                {isAngry ? 'PAUSED' : match.gameOver ? 'END' : isWhiteTurn ? '♔ W' : '♚ B'}
+                {isAngry
+                  ? 'PAUSED'
+                  : match.gameOver
+                    ? 'END'
+                    : `${isWhiteTurn ? '♔ W' : '♚ B'}${
+                        (match.invalidMoveCount || 0) > 0
+                          ? ` · S${match.invalidMoveCount >= 2 ? '2+' : '1'}`
+                          : ''
+                      }`}
               </span>
               <span className="drawer-arrow-label">
                 {drawerOpen ? 'Hide ▾' : 'Panel ▴'}
@@ -230,12 +238,32 @@ export function AnalyticsPanel({
             </div>
           </div>
         </div>
-        <div
-          className={`match-status-pill ${
-            isAngry || match.inCheck || match.status === 'CHECKMATE' ? 'alert' : ''
-          }`}
-        >
-          {isAngry ? 'NO RULES' : match.status}
+        <div className="turn-status-stack">
+          <div
+            className={`match-status-pill ${
+              isAngry || match.inCheck || match.status === 'CHECKMATE' ? 'alert' : ''
+            }`}
+          >
+            {isAngry ? 'NO RULES' : match.status}
+          </div>
+          {!isAngry && (
+            <div
+              className={`strike-count-pill ${
+                (match.invalidMoveCount || 0) >= 2
+                  ? 'auto'
+                  : (match.invalidMoveCount || 0) === 1
+                    ? 'warn'
+                    : ''
+              }`}
+              title="1st invalid throw forgiven; from 2nd+ invalid throw onward piece clamps/auto-moves cleanly"
+            >
+              {(match.invalidMoveCount || 0) === 0
+                ? 'Miss 0 · 1 Free'
+                : match.invalidMoveCount === 1
+                  ? 'Miss 1 · Grace Used'
+                  : `Miss ${match.invalidMoveCount} · Auto-Move`}
+            </div>
+          )}
         </div>
       </div>
 

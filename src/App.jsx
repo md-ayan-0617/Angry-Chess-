@@ -90,6 +90,8 @@ export default function App() {
     chaosShotCount: 0,
     botDifficulty: 'medium',
     aimDifficulty,
+    invalidMoveCounts: { w: 0, b: 0 },
+    invalidMoveCount: 0,
     botThinking: false,
     aiEngineLabel: 'Stockfish 19 WASM',
     cameraPreset: 1,
