@@ -82,6 +82,7 @@ button {
 
 .webgl-stage.arena-interactive {
   touch-action: none;
+  overscroll-behavior: none;
 }
 
 .webgl-stage canvas {
@@ -1730,7 +1731,16 @@ button {
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 767px) {
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+
+  .analytics-panel.mobile-sheet.sheet-open {
+    max-height: min(44dvh, 360px);
+  }
+
   .top-nav {
     padding: max(10px, env(safe-area-inset-top)) 12px 10px;
     gap: 8px;
@@ -1773,7 +1783,7 @@ button {
   }
 
   .nav-pill-btn {
-    min-height: 36px;
+    min-height: 40px;
     padding: 4px 10px;
     font-size: 9.5px;
     letter-spacing: 0.08em;

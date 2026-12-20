@@ -250,17 +250,19 @@ export default function App() {
         )
         .from('.scroll-indicator', { opacity: 0, y: 12, duration: 0.5 }, '-=0.22');
 
-      gsap.to('.scroll-arrow-bob', {
-        y: 7,
-        duration: 0.9,
-        repeat: -1,
-        yoyo: true,
-        ease: 'sine.inOut',
-      });
+      if (!viewportProfile.isMobilePhone) {
+        gsap.to('.scroll-arrow-bob', {
+          y: 7,
+          duration: 0.9,
+          repeat: -1,
+          yoyo: true,
+          ease: 'sine.inOut',
+        });
+      }
     }, rootRef);
 
     return () => ctx.revert();
-  }, [reducedMotion]);
+  }, [reducedMotion, viewportProfile.isMobilePhone]);
 
   // Pinned ScrollTrigger Scrubbed Choreography (0% Hero Right -> 100% Chess Arena Left + Panel Right)
   useEffect(() => {

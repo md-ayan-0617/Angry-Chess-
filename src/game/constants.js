@@ -137,6 +137,54 @@ export function computeBallisticForDisplacement(startPos, destXZ, pieceType) {
   };
 }
 
+export function isMobilePhoneViewport(width) {
+  if (typeof width === 'number') return width < 768;
+  if (typeof window !== 'undefined') {
+    if (typeof window.matchMedia === 'function') {
+      return window.matchMedia('(max-width: 767px)').matches;
+    }
+    return window.innerWidth < 768;
+  }
+  return false;
+}
+
+/**
+ * Mobile-only (<768px) performance profile so phones stay at silky 60 FPS
+ * while desktop (>=768px) retains 100% untouched visual fidelity, shadows, PMREM blur,
+ * full particles, idle motion, and physics cadence.
+ */
+export function computeMobilePerformanceProfile(isMobile, devicePixelRatio = 1) {
+  const dpr = Math.max(devicePixelRatio || 1, 1);
+  if (!isMobile) {
+    return {
+      isMobile: false,
+      maxPixelRatio: Math.min(dpr, 2),
+      shadowsEnabled: true,
+      useStudioEnvMap: true,
+      particleScale: 1,
+      maxParticles: 72,
+      enableIdleMotion: true,
+      physicsTimeStep: 1 / 60,
+      maxPhysicsSubsteps: 4,
+      enableHitstop: true,
+      knockbackMaxLife: 2.2,
+    };
+  }
+  return {
+    isMobile: true,
+    maxPixelRatio: Math.min(dpr, 1.5),
+    shadowsEnabled: false,
+    useStudioEnvMap: false,
+    particleScale: 0.25,
+    maxParticles: 16,
+    enableIdleMotion: false,
+    physicsTimeStep: 1 / 45,
+    maxPhysicsSubsteps: 2,
+    enableHitstop: false,
+    knockbackMaxLife: 1.25,
+  };
+}
+
 /**
  * Computes responsive vertical FOV, Hero 360 showcase pose, and Arena layout offsets
  * so the 608mm chessboard never clips horizontally on 360px–430px phones, landscape phones,
@@ -148,8 +196,9 @@ export function computeResponsiveViewportProfile(width, height) {
   const aspect = w / h;
 
   const isPortrait = aspect < 1.0;
+  const isMobilePhone = w < 768;
   const isLandscapeShort = h <= 560 && aspect >= 1.25;
-  const isPhonePortrait = w <= 640 && isPortrait;
+  const isPhonePortrait = isMobilePhone && isPortrait;
   const isTabletCompact = (w <= 1024 || isLandscapeShort) && !isPhonePortrait;
   const isCompact = w <= 1024 || isLandscapeShort;
 
@@ -186,11 +235,11 @@ export function computeResponsiveViewportProfile(width, height) {
     };
   } else if (isPhonePortrait) {
     hero = {
-      pos: [3.6, 5.9, 11.4],
+      pos: [3.6, 6.1, 11.8],
       target: [0, 0.12, 0],
       boardScale: 0.64,
       viewOffsetXFrac: 0,
-      viewOffsetYFrac: 0.16,
+      viewOffsetYFrac: 0.17,
       minDistance: 6.2,
       maxDistance: 17.5,
     };
@@ -248,18 +297,18 @@ export function computeResponsiveViewportProfile(width, height) {
       boardX: 0,
       boardY: 0.15,
       boardScale: 0.74,
-      camPos: [0.0, 6.25, 10.5],
+      camPos: [0.0, 6.45, 10.85],
       lookAt: [0.0, 0.0, -0.1],
       viewOffsetXFrac: 0,
-      viewOffsetYFrac: 0.075,
+      viewOffsetYFrac: 0.1,
       minDistance: 4.5,
       maxDistance: 17.5,
-      presetSideDist: 11.2,
-      presetSideHeight: 3.8,
-      presetTopHeight: 11.2,
-      presetBehindPull: 3.15,
-      presetBehindHeight: 1.65,
-      presetFollowPos: [0.0, 5.1, 9.6],
+      presetSideDist: 11.4,
+      presetSideHeight: 3.9,
+      presetTopHeight: 11.5,
+      presetBehindPull: 3.2,
+      presetBehindHeight: 1.68,
+      presetFollowPos: [0.0, 5.2, 9.9],
     };
   } else {
     arena = {
@@ -286,6 +335,7 @@ export function computeResponsiveViewportProfile(width, height) {
     height: h,
     aspect,
     fov,
+    isMobilePhone,
     isCompact,
     isPhonePortrait,
     isTabletCompact,

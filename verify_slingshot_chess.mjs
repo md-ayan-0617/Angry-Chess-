@@ -14,7 +14,9 @@ import {
   SQUARE_SIZE,
   assetKeyFromChessPiece,
   computeBallisticForDisplacement,
+  computeMobilePerformanceProfile,
   computeResponsiveViewportProfile,
+  isMobilePhoneViewport,
   squareToWorldXZ,
   worldXZToSquare,
 } from './src/game/constants.js';
@@ -484,4 +486,54 @@ console.log('7. Testing EASY / HARD Aim Difficulty Switching, Guide Visibility &
   assert.ok(appSrc.includes('angry_chess_aim_difficulty'), 'Must persist aim difficulty to localStorage');
   assert.ok(panelSrc.includes('aim-diff-segmented'), 'Must render EASY | HARD toggle in AnalyticsPanel');
   console.log('   [PASS] EASY/HARD visibility, mid-drag/mid-game switching, rubber-band retention & >=40px CSS verified.');
+}
+
+console.log('8. Testing Strict Mobile (<768px) Performance Profile & Desktop Non-Regression...');
+{
+  assert.equal(isMobilePhoneViewport(375), true);
+  assert.equal(isMobilePhoneViewport(767), true);
+  assert.equal(isMobilePhoneViewport(768), false);
+  assert.equal(isMobilePhoneViewport(1440), false);
+
+  const desktopPerf = computeMobilePerformanceProfile(false, 2.5);
+  assert.equal(desktopPerf.isMobile, false);
+  assert.equal(desktopPerf.maxPixelRatio, 2);
+  assert.equal(desktopPerf.shadowsEnabled, true);
+  assert.equal(desktopPerf.useStudioEnvMap, true);
+  assert.equal(desktopPerf.particleScale, 1);
+  assert.equal(desktopPerf.enableIdleMotion, true);
+  assert.equal(desktopPerf.physicsTimeStep, 1 / 60);
+
+  const mobilePerf = computeMobilePerformanceProfile(true, 3);
+  assert.equal(mobilePerf.isMobile, true);
+  assert.equal(mobilePerf.maxPixelRatio, 1.5);
+  assert.equal(mobilePerf.shadowsEnabled, false);
+  assert.equal(mobilePerf.useStudioEnvMap, false);
+  assert.equal(mobilePerf.particleScale, 0.25);
+  assert.equal(mobilePerf.maxParticles, 16);
+  assert.equal(mobilePerf.enableIdleMotion, false);
+  assert.equal(mobilePerf.physicsTimeStep, 1 / 45);
+  assert.equal(mobilePerf.maxPhysicsSubsteps, 2);
+
+  // Verify particle scaling strictly cuts mobile particles while keeping desktop untouched
+  const { ChessEngine } = await import('./src/game/ChessEngine.js');
+  const testEngine = Object.create(ChessEngine.prototype);
+  testEngine.particlesGroup = new THREE.Group();
+  testEngine.particles = [];
+  testEngine._sparkGeomIntense = null;
+  testEngine._sparkGeomSoft = null;
+
+  testEngine.perf = desktopPerf;
+  testEngine._spawnImpactSparks(new THREE.Vector3(0, 0.2, 0), 18, true);
+  assert.equal(testEngine.particles.length, 18, 'Desktop must retain full 18-spark burst');
+
+  testEngine.particles = [];
+  testEngine.perf = mobilePerf;
+  testEngine._spawnImpactSparks(new THREE.Vector3(0, 0.2, 0), 18, true);
+  assert.ok(testEngine.particles.length <= 5 && testEngine.particles.length >= 2, 'Mobile must cut capture sparks to ~25%');
+
+  const cssSrc = fs.readFileSync('./src/styles/app.css', 'utf8');
+  assert.ok(cssSrc.includes('@media (max-width: 767px)'), 'Mobile styles must scope strictly below 768px');
+  assert.ok(cssSrc.includes('overscroll-behavior: none'), 'Must prevent mobile pull-to-refresh while dragging');
+  console.log('   [PASS] Mobile DPR<=1.5, shadows/PMREM off, ~25% sparks, idle pause, 45Hz physics & desktop untouched.');
 }

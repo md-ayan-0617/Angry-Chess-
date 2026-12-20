@@ -22,7 +22,9 @@ import {
   WORLD_SCALE,
   assetKeyFromChessPiece,
   computeBallisticForDisplacement,
+  computeMobilePerformanceProfile,
   computeResponsiveViewportProfile,
+  isMobilePhoneViewport,
   squareToWorldXZ,
   worldXZToSquare,
 } from './constants.js';
@@ -102,6 +104,11 @@ export class ChessEngine {
     this.callbacks = callbacks || {};
     this.reducedMotion = reducedMotion;
     this.aimDifficulty = initialAimDifficulty === 'HARD' ? 'HARD' : 'EASY';
+    this.isMobile = this._detectMobileViewport();
+    this.perf = computeMobilePerformanceProfile(
+      this.isMobile,
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+    );
 
     this.disposed = false;
     this.ready = false;
@@ -144,6 +151,10 @@ export class ChessEngine {
     // Rapier dynamic bodies strictly for knocked/captured piece tumbles off-board
     this.knockbackBodies = [];
     this.particles = [];
+    this._sparkGeomIntense = null;
+    this._sparkGeomSoft = null;
+    this._chaosQ = new THREE.Quaternion();
+    this._chaosUp = new THREE.Vector3();
 
     // TOTAL ANGRY sandbox rage physics state
     this.chaosEntries = [];
@@ -203,27 +214,42 @@ export class ChessEngine {
     this._initScene();
   }
 
+  _detectMobileViewport() {
+    const cw = this.container?.clientWidth;
+    if (cw) return isMobilePhoneViewport(cw);
+    return isMobilePhoneViewport();
+  }
+
   _initScene() {
     const width = Math.max(this.container.clientWidth || window.innerWidth, 1);
     const height = Math.max(this.container.clientHeight || window.innerHeight, 1);
+    this.isMobile = this._detectMobileViewport();
+    this.perf = computeMobilePerformanceProfile(this.isMobile, window.devicePixelRatio || 1);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.perf.maxPixelRatio);
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = this.perf.shadowsEnabled;
+    if (this.perf.shadowsEnabled) {
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.envRT = createStudioEnvironmentTexture(this.renderer);
-    this.scene.environment = this.envRT.texture;
+    if (this.perf.useStudioEnvMap) {
+      this.envRT = createStudioEnvironmentTexture(this.renderer);
+      this.scene.environment = this.envRT.texture;
+    } else {
+      this.envRT = null;
+      this.scene.environment = null;
+    }
 
     const heroDefault = this._getHeroDefaultPose();
     const profile = this._getViewportProfile();
@@ -240,7 +266,7 @@ export class ChessEngine {
     this.controls.target.copy(heroDefault.target);
     this._applyControlsProfile('hero');
     this.controls.enabled = true;
-    this.controls.autoRotate = !this.reducedMotion;
+    this.controls.autoRotate = !this.reducedMotion && this.perf.enableIdleMotion;
     this.controls.update();
 
     this.controls.addEventListener('start', () => {
@@ -266,12 +292,12 @@ export class ChessEngine {
       }
     });
 
-    const hemi = new THREE.HemisphereLight(0xfff1d6, 0x160f0b, 0.44);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0xfff1d6, 0x160f0b, 0.44);
+    this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(0xfff4e0, 2.75);
     this.keyLight.position.set(-7.5, 9.5, 5.2);
-    this.keyLight.castShadow = true;
+    this.keyLight.castShadow = this.perf.shadowsEnabled;
     this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.camera.near = 1.5;
     this.keyLight.shadow.camera.far = 28;
@@ -284,13 +310,15 @@ export class ChessEngine {
     this.keyLight.shadow.normalBias = 0.022;
     this.scene.add(this.keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdce5f4, 0.9);
-    fillLight.position.set(8.5, 4.8, 4.5);
-    this.scene.add(fillLight);
+    this.fillLight = new THREE.DirectionalLight(0xdce5f4, 0.9);
+    this.fillLight.position.set(8.5, 4.8, 4.5);
+    this.scene.add(this.fillLight);
 
     this.rimLight = new THREE.DirectionalLight(0xffdba8, 2.35);
     this.rimLight.position.set(3.2, 6.2, -9.0);
     this.scene.add(this.rimLight);
+
+    this._applyMobileRenderProfile(false);
 
     this.boardStageGroup = new THREE.Group();
     this.scene.add(this.boardStageGroup);
@@ -435,17 +463,83 @@ export class ChessEngine {
     return g;
   }
 
+  _applyMobileRenderProfile(syncMeshes = true) {
+    if (!this.renderer || !this.scene) return;
+    this.renderer.setPixelRatio(this.perf.maxPixelRatio);
+    this.renderer.shadowMap.enabled = this.perf.shadowsEnabled;
+    if (this.perf.shadowsEnabled) {
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
+
+    if (this.perf.useStudioEnvMap) {
+      if (!this.envRT) {
+        this.envRT = createStudioEnvironmentTexture(this.renderer);
+      }
+      this.scene.environment = this.envRT.texture;
+      this.hemiLight?.color.setHex(0xfff1d6);
+      this.hemiLight?.groundColor.setHex(0x160f0b);
+      if (this.hemiLight) this.hemiLight.intensity = 0.44;
+      if (this.fillLight) this.fillLight.intensity = 0.9;
+      if (this.keyLight) {
+        this.keyLight.castShadow = true;
+        this.keyLight.intensity = 2.75;
+      }
+      if (this.rimLight) this.rimLight.intensity = 2.35;
+    } else {
+      this.scene.environment = null;
+      // Fast, bright 3-point direct rig keeps ivory, espresso wood & gold clear without PMREM/shadow cost
+      this.hemiLight?.color.setHex(0xfff4de);
+      this.hemiLight?.groundColor.setHex(0x281c14);
+      if (this.hemiLight) this.hemiLight.intensity = 0.96;
+      if (this.fillLight) this.fillLight.intensity = 1.35;
+      if (this.keyLight) {
+        this.keyLight.castShadow = false;
+        this.keyLight.intensity = 3.15;
+      }
+      if (this.rimLight) this.rimLight.intensity = 2.65;
+    }
+
+    if (this.controls && !this.perf.enableIdleMotion) {
+      this.controls.autoRotate = false;
+      clearTimeout(this.heroIdleTimer);
+    }
+
+    if (syncMeshes) {
+      const castRecv = this.perf.shadowsEnabled;
+      this.boardMeshGroup?.traverse((child) => {
+        if (child.isMesh) {
+          child.castShadow = castRecv;
+          child.receiveShadow = castRecv;
+        }
+      });
+      this.piecesGroup?.traverse((child) => {
+        if (child.isMesh) {
+          child.castShadow = castRecv;
+          child.receiveShadow = castRecv;
+        }
+      });
+    }
+  }
+
   _bindEvents() {
     this._onResize = () => {
       if (this.disposed) return;
       const w = Math.max(this.container.clientWidth || window.innerWidth, 1);
       const h = Math.max(this.container.clientHeight || window.innerHeight, 1);
+      const nextIsMobile = this._detectMobileViewport();
+      const mobileChanged = nextIsMobile !== this.isMobile;
+      this.isMobile = nextIsMobile;
+      this.perf = computeMobilePerformanceProfile(nextIsMobile, window.devicePixelRatio || 1);
+
       const profile = this._getViewportProfile();
       this.camera.fov = profile.fov;
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.renderer.setPixelRatio(this.perf.maxPixelRatio);
       this.renderer.setSize(w, h);
+      if (mobileChanged) {
+        this._applyMobileRenderProfile(true);
+      }
       this._applyControlsProfile(this.arenaActive ? 'arena' : 'hero');
       if (this.scrollProgress <= this.heroThreshold) {
         const heroDef = this._getHeroDefaultPose();
@@ -466,6 +560,12 @@ export class ChessEngine {
       }, 160);
     };
 
+    this._onTouchMove = (e) => {
+      if (this.isDragging && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+
     this._onPointerMove = (e) => {
       const rect = this.renderer.domElement.getBoundingClientRect();
       this.pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -476,6 +576,10 @@ export class ChessEngine {
 
       if (this.isDragging) {
         this._updatePullFromPointer(e);
+        return;
+      }
+
+      if (this.isMobile || e.pointerType === 'touch') {
         return;
       }
 
@@ -587,6 +691,7 @@ export class ChessEngine {
     window.addEventListener('orientationchange', this._onOrientationChange);
     window.addEventListener('pointermove', this._onPointerMove);
     this.renderer.domElement.addEventListener('pointerdown', this._onPointerDown, { capture: true });
+    this.renderer.domElement.addEventListener('touchmove', this._onTouchMove, { passive: false });
     this.renderer.domElement.addEventListener('wheel', this._onWheelCapture, { capture: true, passive: true });
     window.addEventListener('pointerup', this._onPointerUp);
     window.addEventListener('pointercancel', this._onPointerUp);
@@ -670,10 +775,11 @@ export class ChessEngine {
   }
 
   _prepareBoard(boardScene) {
+    const useShadows = this.perf.shadowsEnabled;
     boardScene.traverse((child) => {
       if (child.isMesh) {
-        child.castShadow = true;
-        child.receiveShadow = true;
+        child.castShadow = useShadows;
+        child.receiveShadow = useShadows;
         if (Array.isArray(child.material)) {
           child.material.forEach((m) => this._prepareMaterial(m));
         } else {
@@ -685,10 +791,11 @@ export class ChessEngine {
   }
 
   _prepareTemplate(root) {
+    const useShadows = this.perf.shadowsEnabled;
     root.traverse((child) => {
       if (child.isMesh) {
-        child.castShadow = true;
-        child.receiveShadow = true;
+        child.castShadow = useShadows;
+        child.receiveShadow = useShadows;
         if (Array.isArray(child.material)) {
           child.material.forEach((m) => this._prepareMaterial(m));
         } else {
@@ -1495,10 +1602,10 @@ export class ChessEngine {
       mesh: victimEntry.mesh,
       body: rb,
       life: 0,
-      maxLife: 2.2,
+      maxLife: this.perf.knockbackMaxLife,
     });
 
-    this.shakeTrauma = 0.65;
+    this.shakeTrauma = this.isMobile ? 0.42 : 0.65;
     this.cameraState = CAMERA_STATES.CAPTURE_IMPACT;
     this.callbacks.onCameraStateChange?.(this.cameraState);
     this.soundEngine?.playCaptureCrash();
@@ -1507,8 +1614,25 @@ export class ChessEngine {
   }
 
   _spawnImpactSparks(localPos, count = 10, intense = false) {
-    const geom = new THREE.OctahedronGeometry(intense ? 0.04 : 0.026, 0);
-    for (let i = 0; i < count; i += 1) {
+    const actualCount = this.perf.isMobile
+      ? Math.max(2, Math.round(count * this.perf.particleScale))
+      : count;
+
+    if (this.perf.isMobile) {
+      while (this.particles.length >= this.perf.maxParticles && this.particles.length > 0) {
+        const oldest = this.particles.shift();
+        this.particlesGroup.remove(oldest.mesh);
+        oldest.mesh.material.dispose();
+      }
+    }
+
+    if (!this._sparkGeomIntense) {
+      this._sparkGeomIntense = new THREE.OctahedronGeometry(0.04, 0);
+      this._sparkGeomSoft = new THREE.OctahedronGeometry(0.026, 0);
+    }
+    const geom = intense ? this._sparkGeomIntense : this._sparkGeomSoft;
+
+    for (let i = 0; i < actualCount; i += 1) {
       const isGold = i % 2 === 0;
       const mat = new THREE.MeshBasicMaterial({
         color: isGold ? 0xe0c378 : 0x5c3c2a,
@@ -2689,7 +2813,7 @@ export class ChessEngine {
 
   _scheduleHeroAutoRotateResume(delayMs = 3000) {
     clearTimeout(this.heroIdleTimer);
-    if (this.reducedMotion || this.scrollProgress > this.heroThreshold || this.arenaActive) return;
+    if (!this.perf.enableIdleMotion || this.reducedMotion || this.scrollProgress > this.heroThreshold || this.arenaActive) return;
     this.heroIdleTimer = setTimeout(() => {
       if (
         !this.disposed &&
@@ -2698,7 +2822,8 @@ export class ChessEngine {
         !this.heroUserDragging &&
         !this.arenaActive &&
         this.scrollProgress <= this.heroThreshold &&
-        !this.reducedMotion
+        !this.reducedMotion &&
+        this.perf.enableIdleMotion
       ) {
         this.controls.autoRotate = true;
       }
@@ -2998,7 +3123,7 @@ export class ChessEngine {
       this._applyCameraViewOffset(heroDef.viewOffsetXFrac, heroDef.viewOffsetYFrac);
 
       const idleBreath =
-        this.reducedMotion || this.heroUserDragging
+        !this.perf.enableIdleMotion || this.reducedMotion || this.heroUserDragging
           ? 0
           : Math.sin(this.elapsedTime * 1.35) * 0.04;
 
@@ -3006,8 +3131,9 @@ export class ChessEngine {
       this.boardStageGroup.rotation.set(0, 0, 0);
       this.boardStageGroup.scale.setScalar(heroDef.boardScale);
 
-      this.keyLight.intensity = 2.65;
-      this.rimLight.intensity = 2.25;
+      const lightScale = this.perf.useStudioEnvMap ? 1.0 : 1.15;
+      this.keyLight.intensity = 2.65 * lightScale;
+      this.rimLight.intensity = 2.25 * lightScale;
 
       if (this.controls.enabled) {
         this.controls.update();
@@ -3025,8 +3151,9 @@ export class ChessEngine {
       this.boardStageGroup.rotation.set(this.choreo.rotX, this.choreo.rotY, this.choreo.rotZ);
       this.boardStageGroup.scale.setScalar(this.choreo.boardScale);
 
-      this.keyLight.intensity = this.choreo.keyIntensity;
-      this.rimLight.intensity = this.choreo.rimIntensity;
+      const lightScale = this.perf.useStudioEnvMap ? 1.0 : 1.14;
+      this.keyLight.intensity = this.choreo.keyIntensity * lightScale;
+      this.rimLight.intensity = this.choreo.rimIntensity * lightScale;
 
       const departBlend = THREE.MathUtils.smoothstep(p, this.heroThreshold, 0.28);
       const endTarget = new THREE.Vector3(this.choreo.lookX, this.choreo.lookY, this.choreo.lookZ);
@@ -3163,15 +3290,19 @@ export class ChessEngine {
       return;
     }
 
-    this.physicsAccumulator = Math.min(this.physicsAccumulator + dt, 0.06);
+    this.physicsAccumulator = Math.min(this.physicsAccumulator + dt, this.perf.physicsTimeStep * this.perf.maxPhysicsSubsteps);
     let knockedChanged = false;
     const tiltLimitCos = Math.cos((45 * Math.PI) / 180);
-    const q = new THREE.Quaternion();
-    const up = new THREE.Vector3();
+    const q = this._chaosQ;
+    const up = this._chaosUp;
+    const stepDt = this.perf.physicsTimeStep;
+    let subSteps = 0;
 
-    while (this.physicsAccumulator >= 1 / 60) {
+    while (this.physicsAccumulator >= stepDt && subSteps < this.perf.maxPhysicsSubsteps) {
+      this.rapierWorld.timestep = stepDt;
       this.rapierWorld.step(this.eventQueue);
-      this.physicsAccumulator -= 1 / 60;
+      this.physicsAccumulator -= stepDt;
+      subSteps += 1;
 
       this.eventQueue?.drainCollisionEvents((h1, h2, started) => {
         if (!started) return;
@@ -3188,7 +3319,7 @@ export class ChessEngine {
         if (e1 && e2 && relSpeed > 1.75) {
           const intensity = Math.min(1, relSpeed / 9.2);
           this.soundEngine?.playRageImpact(intensity);
-          this.shakeTrauma = Math.max(this.shakeTrauma, intensity * 0.78);
+          this.shakeTrauma = Math.max(this.shakeTrauma, intensity * (this.isMobile ? 0.45 : 0.78));
           const p1 = b1.translation();
           const p2 = b2.translation();
           this._spawnImpactSparks(
@@ -3196,7 +3327,7 @@ export class ChessEngine {
             12,
             true
           );
-          if (intensity > 0.55 && !this.reducedMotion) {
+          if (this.perf.enableHitstop && intensity > 0.55 && !this.reducedMotion) {
             this.hitstopRemaining = Math.max(this.hitstopRemaining, 0.032);
           }
         } else if ((!e1 || !e2) && relSpeed > 2.8) {
@@ -3248,10 +3379,14 @@ export class ChessEngine {
   _updateRapierKnockbacks(dt) {
     if (!this.rapierWorld || this.knockbackBodies.length === 0) return;
 
-    this.physicsAccumulator = Math.min(this.physicsAccumulator + dt, 0.06);
-    while (this.physicsAccumulator >= 1 / 60) {
+    const stepDt = this.perf.physicsTimeStep;
+    this.physicsAccumulator = Math.min(this.physicsAccumulator + dt, stepDt * this.perf.maxPhysicsSubsteps);
+    let subSteps = 0;
+    while (this.physicsAccumulator >= stepDt && subSteps < this.perf.maxPhysicsSubsteps) {
+      this.rapierWorld.timestep = stepDt;
       this.rapierWorld.step();
-      this.physicsAccumulator -= 1 / 60;
+      this.physicsAccumulator -= stepDt;
+      subSteps += 1;
     }
 
     for (let i = this.knockbackBodies.length - 1; i >= 0; i -= 1) {
@@ -3301,7 +3436,10 @@ export class ChessEngine {
       this.elapsedTime += dt;
 
       if (this.checkKingRing.visible) {
-        const pulse = 0.5 + 0.35 * Math.sin(this.elapsedTime * 5.2);
+        const pulse =
+          !this.perf.enableIdleMotion || this.reducedMotion
+            ? 0.72
+            : 0.5 + 0.35 * Math.sin(this.elapsedTime * 5.2);
         this.checkKingRing.children.forEach((c) => {
           c.material.opacity = pulse;
         });
@@ -3353,11 +3491,14 @@ export class ChessEngine {
     window.removeEventListener('resize', this._onResize);
     window.removeEventListener('orientationchange', this._onOrientationChange);
     window.removeEventListener('pointermove', this._onPointerMove);
+    this.renderer?.domElement?.removeEventListener('touchmove', this._onTouchMove);
     this.renderer?.domElement?.removeEventListener('pointerdown', this._onPointerDown, { capture: true });
     this.renderer?.domElement?.removeEventListener('wheel', this._onWheelCapture, { capture: true });
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerUp);
 
+    this._sparkGeomIntense?.dispose();
+    this._sparkGeomSoft?.dispose();
     this.envRT?.dispose();
     this.renderer?.dispose();
     if (this.renderer?.domElement?.parentNode === this.container) {
